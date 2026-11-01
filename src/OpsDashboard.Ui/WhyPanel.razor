@@ -1,0 +1,48 @@
+@* The "Why?" for any problem. The summary sits inline; what to check and the command to see it yourself open in a flyout. *@
+@if (Explanation is { } why)
+{
+    <div class="od-why">
+        <span><strong>@why.Summary</strong></span>
+        @if (Open)
+        {
+            <span class="od-why-cause">@why.LikelyCause</span>
+        }
+        <FluentButton Appearance="Appearance.Lightweight" OnClick="() => _flyout = true">Why? / See it yourself</FluentButton>
+    </div>
+
+    <Flyout @bind-Open="_flyout" Title="@why.Summary">
+        <section>
+            <h3>Likely cause</h3>
+            <p>@why.LikelyCause</p>
+        </section>
+        @if (why.WhatToCheck.Count > 0)
+        {
+            <section>
+                <h3>What to check</h3>
+                <ul>
+                    @foreach (var step in why.WhatToCheck)
+                    {
+                        <li>@step</li>
+                    }
+                </ul>
+            </section>
+        }
+        @if (why.Command is { } command)
+        {
+            <section>
+                <h3>See it yourself</h3>
+                <CommandBlock Command="@command" />
+            </section>
+        }
+        <p class="od-muted od-small">Explained by rule <code>@why.RuleId</code>.</p>
+    </Flyout>
+}
+
+@code {
+    [Parameter] public Explanation? Explanation { get; set; }
+
+    /// <summary>Also show the likely cause inline, not just the summary.</summary>
+    [Parameter] public bool Open { get; set; }
+
+    private bool _flyout;
+}

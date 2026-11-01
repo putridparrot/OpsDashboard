@@ -1,0 +1,356 @@
+@page "/queries"
+@using System.Text.Json
+@using OpsDashboard.Core.Storage
+@implements IDisposable
+@inject QueryService Queries
+@inject SettingsService Settings
+@inject TimeProvider Time
+@inject NavigationManager Nav
+
+<PageHeader Title="Queries" Description="Save queries, run them, and pin them to the Overview to run on a schedule.">
+    <WhatItShows>
+        <p>Your query library. Each query is written in a language a provider plugin offers. For Azure that's KQL against
+            Resource Graph (your resources, across subscriptions) or against a Log Analytics workspace / Application
+            Insights resource (logs and telemetry).</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Queries run with your own sign-in and can only read. Resource Graph queries cover the subscriptions of the chosen
+            environment; Log Analytics queries run against the chosen workspace over the time range. Results stop at 1,000 rows.</p>
+        <p>A <strong>pinned</strong> query shows on the Overview and runs in the background on its schedule, even when the
+            app is in the tray. With an alert limit set, it raises a finding (and colours its Overview card) when it returns
+            more rows than the limit; a query returning a single number is compared by that number.</p>
+        <p>The library is saved with your settings, so it's included in Settings → Export.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @if (_draft is not null && !string.IsNullOrWhiteSpace(_draft.Text) && Kind is not null)
+        {
+            <CommandBlock Command="@Queries.DescribeCommand(_draft)" />
+        }
+        else
+        {
+            <p>Write a query and the matching CLI command appears here.</p>
+        }
+    </SeeItYourself>
+</PageHeader>
+
+@if (Queries.Kinds.Count == 0)
+{
+    <FluentMessageBar Intent="MessageIntent.Info" AllowDismiss="false" Title="No query languages">
+        No enabled plugin runs queries. Turn on a cloud plugin (e.g. Azure) on the <a href="plugins">Plugins</a> page.
+    </FluentMessageBar>
+}
+else
+{
+    <div class="od-queries">
+        <nav class="od-query-list" aria-label="Saved queries">
+            <div class="od-actions">
+                <FluentButton IconStart="@(new Icons.Regular.Size16.Add())" OnClick="New">New query</FluentButton>
+                <FluentButton Appearance="Appearance.Lightweight" OnClick="AddExamples">Add examples</FluentButton>
+            </div>
+            @if (Queries.Saved.Count == 0)
+            {
+                <p class="od-muted od-small">No saved queries yet.</p>
+            }
+            <ul>
+                @foreach (var saved in Queries.Saved.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    var alert = Queries.Latest(saved.Id)?.Alert;
+                    <li>
+                        <a class="@(saved.Id == _draft?.Id ? "on" : "")" href="queries?id=@saved.Id">
+                            <span>@(string.IsNullOrWhiteSpace(saved.Name) ? "(untitled)" : saved.Name)</span>
+                            @if (alert is { } severity)
+                            {
+                                <SeverityBadge Severity="severity" />
+                            }
+                            else if (saved.Pinned)
+                            {
+                                <span class="od-tag">pinned</span>
+                            }
+                        </a>
+                    </li>
+                }
+            </ul>
+        </nav>
+
+        @if (_draft is { } q)
+        {
+            <section class="od-query-editor">
+                <div class="od-form">
+                    <label>Name <FluentTextField @bind-Value="q.Name" Placeholder="e.g. VMs not running" /></label>
+                    <label>
+                        Language
+                        <select class="od-select" value="@($"{q.Provider}|{q.Kind}")" @onchange="KindChanged">
+                            @foreach (var k in Queries.Kinds)
+                            {
+                                <option value="@($"{k.Provider}|{k.Kind}")">@k.DisplayName</option>
+                            }
+                        </select>
+                    </label>
+                    @if (Kind is { NeedsTarget: true })
+                    {
+                        <label>
+                            Target
+                            <select class="od-select" value="@q.TargetId" @onchange="TargetChanged">
+                                <option value="">Pick one…</option>
+                                @if (q.TargetId is { Length: > 0 } && _targets.All(t => t.Id != q.TargetId))
+                                {
+                                    <option value="@q.TargetId">@(q.TargetName ?? q.TargetId)</option>
+                                }
+                                @foreach (var t in _targets)
+                                {
+                                    <option value="@t.Id">@t.Name</option>
+                                }
+                            </select>
+                            <FluentButton Appearance="Appearance.Lightweight" Loading="_loadingTargets" OnClick="LoadTargetsAsync">Load</FluentButton>
+                        </label>
+                    }
+                    else
+                    {
+                        <label>
+                            Environment
+                            <select class="od-select" value="@(q.EnvironmentId?.ToString() ?? "")" @onchange="e => q.EnvironmentId = Guid.TryParse(e.Value?.ToString(), out var id) ? id : null">
+                                <option value="">All environments</option>
+                                @foreach (var env in Settings.Current.Environments)
+                                {
+                                    <option value="@env.Id">@env.Name</option>
+                                }
+                            </select>
+                        </label>
+                    }
+                    @if (Kind is { UsesTimeRange: true })
+                    {
+                        <label>
+                            Time range
+                            <select class="od-select" @bind="q.TimeRangeHours">
+                                @foreach (var (hours, label) in TimeRanges)
+                                {
+                                    <option value="@hours">@label</option>
+                                }
+                            </select>
+                        </label>
+                    }
+                </div>
+
+                <textarea class="od-query-text" rows="10" spellcheck="false" aria-label="Query text" @bind="q.Text" @bind:event="oninput"
+                          @onkeydown="KeyDownAsync" placeholder="@Kind?.Example"></textarea>
+
+                <div class="od-form">
+                    <FluentCheckbox @bind-Value="q.Pinned" Label="Pin to the Overview" />
+                    @if (q.Pinned)
+                    {
+                        <label>
+                            Run every
+                            <select class="od-select" @bind="q.RefreshMinutes">
+                                @foreach (var minutes in new[] { 5, 15, 30, 60, 240, 1440 })
+                                {
+                                    <option value="@minutes">@(minutes < 60 ? $"{minutes} min" : minutes == 1440 ? "day" : $"{minutes / 60} hour(s)")</option>
+                                }
+                            </select>
+                        </label>
+                        <label>
+                            Alert when more than
+                            <input class="od-select od-number" type="number" min="0" value="@q.AlertWhenRowsAbove"
+                                   @onchange="e => q.AlertWhenRowsAbove = int.TryParse(e.Value?.ToString(), out var n) ? n : null" placeholder="off" />
+                            as
+                            <select class="od-select" @bind="q.AlertSeverity">
+                                @foreach (var s in Enum.GetValues<Severity>())
+                                {
+                                    <option value="@s">@s</option>
+                                }
+                            </select>
+                        </label>
+                    }
+                </div>
+
+                <div class="od-actions">
+                    <FluentButton Appearance="Appearance.Accent" Loading="_running" Disabled="string.IsNullOrWhiteSpace(q.Text)" OnClick="RunAsync"
+                                  Title="Ctrl+Enter">Run</FluentButton>
+                    <FluentButton Disabled="!IsDirty || string.IsNullOrWhiteSpace(q.Name)" OnClick="Save">Save</FluentButton>
+                    @if (IsSaved)
+                    {
+                        <FluentButton Appearance="Appearance.Lightweight" OnClick="SaveAsNew">Save as new</FluentButton>
+                        <FluentButton Appearance="Appearance.Lightweight" OnClick="Delete">Delete</FluentButton>
+                    }
+                    @if (IsDirty && IsSaved)
+                    {
+                        <span class="od-muted od-small">Unsaved changes</span>
+                    }
+                </div>
+
+                @if (Queries.Latest(q.Id) is { } run)
+                {
+                    <section class="od-query-results">
+                        @if (run.Problem is { } problem)
+                        {
+                            <WhyPanel Explanation="problem" Open="true" />
+                        }
+                        @if (run.Result is { } result && run.Problem is null)
+                        {
+                            <p class="od-muted od-small">
+                                @QueryRules.Measure(result) in @result.Duration.TotalSeconds.ToString("0.0") s · @TimeText.Ago(run.At, Time.GetUtcNow())
+                                @(result.Truncated ? " · more rows were left out" : "")
+                                @if (run.Alert is { } severity)
+                                {
+                                    <span> · <SeverityBadge Severity="severity" /> over the alert limit</span>
+                                }
+                            </p>
+                            <ResultTable Result="result" />
+                        }
+                    </section>
+                }
+            </section>
+        }
+    </div>
+}
+
+@code {
+    private static readonly (int Hours, string Label)[] TimeRanges =
+        [(1, "Last hour"), (4, "Last 4 hours"), (24, "Last 24 hours"), (72, "Last 3 days"), (168, "Last 7 days"), (720, "Last 30 days")];
+
+    [SupplyParameterFromQuery(Name = "id")] public Guid? Id { get; set; }
+
+    private SavedQuery? _draft;
+    private string _savedJson = "";
+    private IReadOnlyList<QueryTarget> _targets = [];
+    private bool _loadingTargets;
+    private bool _running;
+
+    private QueryKind? Kind => _draft is null ? null : Queries.Kinds.FirstOrDefault(k => k.Provider == _draft.Provider && k.Kind == _draft.Kind);
+
+    private bool IsSaved => _draft is not null && Queries.Find(_draft.Id) is not null;
+
+    private bool IsDirty => _draft is not null && Json(_draft) != _savedJson;
+
+    protected override void OnInitialized() => Queries.Ran += OnRan;
+
+    protected override void OnParametersSet()
+    {
+        if (_draft?.Id == Id && _draft is not null)
+            return;
+        if (Id is { } id && Queries.Find(id) is { } saved)
+            Edit(saved);
+        else if (_draft is null)
+            New();
+    }
+
+    private void Edit(SavedQuery saved)
+    {
+        _draft = Clone(saved);
+        _savedJson = Json(saved);
+        _targets = [];
+    }
+
+    private void New()
+    {
+        var kind = Queries.Kinds.FirstOrDefault();
+        _draft = new SavedQuery { Provider = kind?.Provider ?? "", Kind = kind?.Kind ?? "", Text = kind?.Example ?? "" };
+        _savedJson = "";
+        _targets = [];
+    }
+
+    private void KindChanged(ChangeEventArgs e)
+    {
+        var parts = (e.Value?.ToString() ?? "").Split('|');
+        var kind = Queries.Kinds.FirstOrDefault(k => k.Provider == parts[0] && k.Kind == parts.ElementAtOrDefault(1));
+        if (_draft is null || kind is null)
+            return;
+        var wasExample = string.IsNullOrWhiteSpace(_draft.Text) || Queries.Kinds.Any(k => k.Example == _draft.Text);
+        _draft.Provider = kind.Provider;
+        _draft.Kind = kind.Kind;
+        if (wasExample)
+            _draft.Text = kind.Example;
+        _targets = [];
+    }
+
+    private async Task LoadTargetsAsync()
+    {
+        if (_draft is null)
+            return;
+        _loadingTargets = true;
+        try
+        {
+            _targets = await Queries.ListTargetsAsync(_draft.Provider, _draft.Kind, Settings.Current.Environments, CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            _targets = [];
+        }
+        finally
+        {
+            _loadingTargets = false;
+        }
+    }
+
+    private void TargetChanged(ChangeEventArgs e)
+    {
+        if (_draft is null)
+            return;
+        _draft.TargetId = e.Value?.ToString() is { Length: > 0 } id ? id : null;
+        _draft.TargetName = _targets.FirstOrDefault(t => t.Id == _draft.TargetId)?.Name ?? _draft.TargetName;
+    }
+
+    private async Task RunAsync()
+    {
+        if (_draft is null || string.IsNullOrWhiteSpace(_draft.Text))
+            return;
+        _running = true;
+        try
+        {
+            await Queries.RunAsync(_draft, CancellationToken.None);
+        }
+        finally
+        {
+            _running = false;
+        }
+    }
+
+    private async Task KeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e is { Key: "Enter", CtrlKey: true })
+            await RunAsync();
+    }
+
+    private void Save()
+    {
+        if (_draft is null)
+            return;
+        Queries.Save(Clone(_draft));
+        _savedJson = Json(_draft);
+        Nav.NavigateTo($"queries?id={_draft.Id}");
+    }
+
+    private void SaveAsNew()
+    {
+        if (_draft is null)
+            return;
+        var copy = Clone(_draft);
+        copy.Id = Guid.NewGuid();
+        copy.Name = $"{copy.Name} (copy)";
+        Queries.Save(copy);
+        Nav.NavigateTo($"queries?id={copy.Id}");
+    }
+
+    private void Delete()
+    {
+        if (_draft is null)
+            return;
+        Queries.Delete(_draft.Id);
+        _draft = null;
+        New();
+        Nav.NavigateTo("queries");
+    }
+
+    private void AddExamples()
+    {
+        foreach (var example in Examples.For(Queries.Kinds).Where(x => Queries.Saved.All(q => q.Name != x.Name)))
+            Queries.Save(example);
+    }
+
+    private void OnRan(Guid id) => InvokeAsync(StateHasChanged);
+
+    private static string Json(SavedQuery q) => JsonSerializer.Serialize(q, LocalDatabase.Json);
+
+    private static SavedQuery Clone(SavedQuery q) => JsonSerializer.Deserialize<SavedQuery>(Json(q), LocalDatabase.Json)!;
+
+    public void Dispose() => Queries.Ran -= OnRan;
+}

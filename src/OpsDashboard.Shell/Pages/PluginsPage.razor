@@ -1,0 +1,128 @@
+@page "/plugins"
+@using System.Reflection
+@implements IDisposable
+@inject PluginCatalog Catalog
+@inject PluginRegistry Registry
+@inject MonitorScheduler Scheduler
+@inject SettingsService Settings
+
+<PageHeader Title="Plugins" Description="Every cloud and capability is a plugin. These are the ones found next to the app.">
+    <WhatItShows>
+        <p>Each plugin the app found at start-up: whether it's on, its version and file, and what it adds: cloud
+            sign-in, scope discovery, resource inventory, Kubernetes clusters, background checks, "Why?" rules and pages.
+            "Built in" is what the core provides on its own.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>At start-up the app loads every <code>@PluginCatalog.AssemblyPattern</code> file in its folder and creates
+            each <code>IOpsPlugin</code> it finds. Each plugin registers its services; what it registered is listed here.
+            Turning a plugin off takes effect the next time the app starts.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <p>The plugin files are in:</p>
+        <CommandBlock Command="@AppContext.BaseDirectory" />
+    </SeeItYourself>
+</PageHeader>
+
+<div class="od-plugins">
+    @foreach (var plugin in Catalog.All)
+    {
+        var off = IsOff(plugin.Id);
+        var pending = plugin.LoadError is null && plugin.Enabled == off;
+        <article class="od-plugin @(off || plugin.LoadError is not null ? "off" : "")">
+            <header class="od-plugin-head">
+                <div>
+                    <h2>@plugin.Name</h2>
+                    <div class="od-muted od-small">
+                        <code>@plugin.Id</code>
+                        @if (plugin.Assembly is { } assembly)
+                        {
+                            <span> · v@(Version(assembly)) · @Path.GetFileName(assembly.Location)</span>
+                        }
+                    </div>
+                </div>
+                <div class="od-plugin-state">
+                    @if (plugin.LoadError is not null)
+                    {
+                        <span class="od-bad">Couldn't load</span>
+                    }
+                    else
+                    {
+                        @if (pending)
+                        {
+                            <span class="od-tag">restart to apply</span>
+                        }
+                        <FluentSwitch Value="@(!off)" ValueChanged="on => SetPlugin(plugin.Id, on)" Label="@(off ? "Off" : "On")" />
+                    }
+                </div>
+            </header>
+
+            @if (plugin.Description.Length > 0)
+            {
+                <p>@plugin.Description</p>
+            }
+            @if (plugin.LoadError is { } error)
+            {
+                <p class="od-bad">@error</p>
+            }
+
+            @if (plugin.Enabled)
+            {
+                <Contributions Items="PluginCapabilities.Describe(Registry.ServicesOf(plugin.Id))"
+                               Checks="ChecksIn(plugin.Assembly)" Pages="PagesOf(plugin)" />
+            }
+            else if (plugin.LoadError is null)
+            {
+                <p class="od-muted od-small">Not loaded this session, so it adds nothing yet.</p>
+            }
+        </article>
+    }
+
+    <article class="od-plugin">
+        <header class="od-plugin-head">
+            <div>
+                <h2>Built in</h2>
+                <div class="od-muted od-small"><code>@PluginRegistry.CoreId</code> · v@(Version(typeof(PluginCatalog).Assembly))</div>
+            </div>
+        </header>
+        <p>The app's own pages, checks and generic "Why?" rules, which work whatever plugins are on.</p>
+        <Contributions Items="PluginCapabilities.Describe(Registry.ServicesOf(PluginRegistry.CoreId))"
+                       Checks="ChecksIn(typeof(PluginCatalog).Assembly)" Pages="@(["Overview", "Findings", "Plugins", "Settings"])" />
+    </article>
+</div>
+
+@code {
+    private bool IsOff(string id) => Settings.Current.DisabledPlugins.Contains(id, StringComparer.OrdinalIgnoreCase);
+
+    protected override void OnInitialized() => Settings.Changed += OnChanged;
+
+    private void SetPlugin(string id, bool on) => Settings.Update(s =>
+    {
+        s.DisabledPlugins.RemoveAll(p => string.Equals(p, id, StringComparison.OrdinalIgnoreCase));
+        if (!on)
+            s.DisabledPlugins.Add(id);
+    });
+
+    private IReadOnlyList<string> ChecksIn(Assembly? assembly) =>
+        Scheduler.Tasks.Where(t => t.GetType().Assembly == assembly).Select(t => t.Name).ToList();
+
+    /// <summary>Menu pages first, then any other routable pages (e.g. detail pages) by route.</summary>
+    private static IReadOnlyList<string> PagesOf(LoadedPlugin plugin)
+    {
+        var menu = plugin.Plugin?.NavItems.Select(n => n.Title).ToList() ?? [];
+        var routes = plugin.Assembly?.GetTypes()
+            .SelectMany(t => t.GetCustomAttributes<Microsoft.AspNetCore.Components.RouteAttribute>())
+            .Select(r => "/" + r.Template.TrimStart('/'))
+            .Where(r => plugin.Plugin?.NavItems.Any(n => "/" + n.Href.TrimStart('/') == r) != true)
+            .Order()
+            .ToList() ?? [];
+        return [.. menu, .. routes];
+    }
+
+    private static string Version(Assembly assembly) =>
+        assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
+        ?? assembly.GetName().Version?.ToString() ?? "?";
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Settings.Changed -= OnChanged;
+}

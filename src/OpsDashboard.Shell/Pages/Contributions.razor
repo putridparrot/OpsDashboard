@@ -1,0 +1,41 @@
+@* What a plugin adds, as a short list of capabilities, with check and page names spelled out. *@
+@if (Items.Count == 0 && Pages.Count == 0)
+{
+    <p class="od-muted od-small">Adds nothing this session.</p>
+}
+else
+{
+    <dl class="od-facts od-contributions">
+        @foreach (var item in Items)
+        {
+            <dt title="@item.Description">@item.Label</dt>
+            <dd>
+                @if (item.Label == "Background checks" && Checks.Count > 0)
+                {
+                    @string.Join(", ", Checks)
+                }
+                else if (item.Count > 1)
+                {
+                    @item.Count
+                }
+                else
+                {
+                    <span class="od-muted">@item.Description</span>
+                }
+            </dd>
+        }
+        @if (Pages.Count > 0)
+        {
+            <dt>Pages</dt>
+            <dd>@string.Join(", ", Pages)</dd>
+        }
+    </dl>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<Contribution> Items { get; set; } = [];
+
+    [Parameter] public IReadOnlyList<string> Checks { get; set; } = [];
+
+    [Parameter] public IReadOnlyList<string> Pages { get; set; } = [];
+}

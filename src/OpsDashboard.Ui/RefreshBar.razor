@@ -1,0 +1,118 @@
+@* "Updated n min ago", manual refresh, per-page auto-refresh, and a warning (data kept) when a refresh fails. *@
+@implements IDisposable
+@inject SettingsService Settings
+@inject TimeProvider Time
+
+<div class="od-refresh">
+    <span class="od-muted od-refresh-status">
+        @if (Data.IsRefreshing)
+        {
+            <FluentProgressRing Width="14px" />
+            <span>Refreshing…</span>
+        }
+        else if (Data.UpdatedAt is { } updated)
+        {
+            <span title="@updated.ToLocalTime().ToString("F")">Updated @TimeText.Ago(updated, Now)</span>
+        }
+        else
+        {
+            <span>Not loaded yet</span>
+        }
+    </span>
+    <FluentButton Appearance="Appearance.Outline" Disabled="Data.IsRefreshing" OnClick="() => OnRefresh.InvokeAsync()"
+                  IconStart="@(new Icons.Regular.Size16.ArrowClockwise())">Refresh</FluentButton>
+    <label class="od-muted">
+        Auto-refresh
+        <select class="od-select" value="@_interval" @onchange="IntervalChanged">
+            @foreach (var (seconds, label) in Intervals)
+            {
+                <option value="@seconds">@label</option>
+            }
+        </select>
+    </label>
+</div>
+
+@if (Data.Problem is { } problem)
+{
+    <FluentMessageBar Intent="MessageIntent.Warning" AllowDismiss="false" Title="Refresh failed">
+        @if (Data.UpdatedAt is { } updated)
+        {
+            <span>Still showing the data from @TimeText.Ago(updated, Now). The last refresh failed @TimeText.Ago(problem.At, Now).</span>
+        }
+        else
+        {
+            <span>This page couldn't load (@TimeText.Ago(problem.At, Now)).</span>
+        }
+    </FluentMessageBar>
+    <WhyPanel Explanation="problem.Explanation" Open="true" />
+}
+
+@code {
+    private static readonly (int Seconds, string Label)[] Intervals =
+        [(0, "Off"), (60, "Every minute"), (300, "Every 5 min"), (900, "Every 15 min"), (3600, "Every hour")];
+
+    [Parameter, EditorRequired] public IPageData Data { get; set; } = default!;
+
+    /// <summary>Remembers this page's auto-refresh interval.</summary>
+    [Parameter, EditorRequired] public string PageKey { get; set; } = "";
+
+    [Parameter] public EventCallback OnRefresh { get; set; }
+
+    private readonly CancellationTokenSource _stop = new();
+    private IPageData? _subscribed;
+    private int _interval;
+
+    private DateTimeOffset Now => Time.GetUtcNow();
+
+    protected override void OnInitialized()
+    {
+        _interval = Settings.RefreshInterval(PageKey);
+        _ = TickAsync();
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_subscribed, Data))
+            return;
+        if (_subscribed is not null)
+            _subscribed.Changed -= OnDataChanged;
+        Data.Changed += OnDataChanged;
+        _subscribed = Data;
+    }
+
+    private async Task TickAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_stop.Token))
+            {
+                await InvokeAsync(async () =>
+                {
+                    if (RefreshSchedule.IsDue(Data, _interval, Now))
+                        await OnRefresh.InvokeAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void IntervalChanged(ChangeEventArgs e)
+    {
+        _interval = int.TryParse(e.Value?.ToString(), out var seconds) ? seconds : 0;
+        Settings.Update(s => s.RefreshIntervals[PageKey] = _interval);
+    }
+
+    private void OnDataChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        _stop.Cancel();
+        _stop.Dispose();
+        if (_subscribed is not null)
+            _subscribed.Changed -= OnDataChanged;
+    }
+}

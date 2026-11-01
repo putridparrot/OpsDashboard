@@ -1,0 +1,35 @@
+@* App-wide bar: name on the left; open findings and the theme switch on the right. *@
+@implements IDisposable
+@inject FindingService Findings
+
+<header class="od-topbar">
+    <a class="od-brand" href="">Ops Dashboard</a>
+    <div class="od-topbar-actions">
+        <a class="od-topbar-findings @(_status.OpenCount == 0 ? "clear" : "")" href="findings" title="@_status.Summary">
+            @if (_status.Worst is { } worst)
+            {
+                <SeverityBadge Severity="worst" />
+            }
+            @_status.Summary
+        </a>
+        <ThemeToggle />
+    </div>
+</header>
+
+@code {
+    private DesktopStatus _status = FindingAlerts.Status([]);
+
+    protected override void OnInitialized()
+    {
+        _status = FindingAlerts.Status(Findings.Open());
+        Findings.Changed += OnChanged;
+    }
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        _status = FindingAlerts.Status(Findings.Open());
+        StateHasChanged();
+    });
+
+    public void Dispose() => Findings.Changed -= OnChanged;
+}

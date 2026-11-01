@@ -1,0 +1,157 @@
+@page "/findings"
+@implements IDisposable
+@inject FindingService FindingService
+@inject TimeProvider Time
+
+<PageHeader Title="Findings" Description="Problems raised by background checks, de-duplicated.">
+    <WhatItShows>
+        <p>Every problem a background check has reported, with when it was first and last seen, how many runs saw it,
+            and the likely cause. Mute or resolve affects only this app; nothing is changed in the cloud.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>A check reports the problems it sees on each run. The same problem (same check, same key) is merged into one
+            finding. If a check runs successfully and no longer reports it, the finding is marked <em>Cleared</em>.
+            If a resolved or cleared finding comes back, it reopens and is marked <em>came back</em>.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <p>Open a finding: its "Why?" shows the command that shows the same problem.</p>
+    </SeeItYourself>
+</PageHeader>
+
+<div class="od-toolbar" role="group" aria-label="Filter by status">
+    @foreach (var (filter, label) in Filters)
+    {
+        <button type="button" class="od-chip @(_filter == filter ? "on" : "")" aria-pressed="@(_filter == filter ? "true" : "false")"
+                @onclick="() => _filter = filter">@label (@Count(filter))</button>
+    }
+</div>
+
+@if (Visible.Count == 0)
+{
+    <p class="od-muted">No findings here.</p>
+}
+else
+{
+    <div class="od-findings">
+        @foreach (var finding in Visible)
+        {
+            var selected = finding.Key == Key;
+            <article class="od-finding @(selected ? "selected" : "")">
+                <button type="button" class="od-finding-head" aria-expanded="@(selected ? "true" : "false")"
+                        @onclick="() => Key = selected ? null : finding.Key">
+                    <SeverityBadge Severity="finding.Severity" />
+                    <span class="od-finding-title">@finding.Title</span>
+                    @if (finding.Reopened)
+                    {
+                        <span class="od-tag">came back</span>
+                    }
+                    <span class="od-muted od-small">@finding.Status · last seen @TimeText.Ago(finding.LastSeen, Now)</span>
+                </button>
+                @if (selected)
+                {
+                    <div class="od-finding-body">
+                        <p>@finding.Detail</p>
+                        <dl class="od-facts">
+                            <dt>First seen</dt><dd>@finding.FirstSeen.ToLocalTime().ToString("g") (@TimeText.Ago(finding.FirstSeen, Now))</dd>
+                            <dt>Last seen</dt><dd>@finding.LastSeen.ToLocalTime().ToString("g") · seen in @finding.Occurrences run(s)</dd>
+                            @if (finding.EnvironmentName is not null)
+                            {
+                                <dt>Environment</dt><dd>@finding.EnvironmentName</dd>
+                            }
+                            @if (finding.Provider is not null)
+                            {
+                                <dt>Provider</dt><dd><ProviderTag Provider="@finding.Provider" /></dd>
+                            }
+                            @if (finding.ResourceId is not null)
+                            {
+                                <dt>Resource</dt><dd><code>@finding.ResourceId</code></dd>
+                            }
+                            <dt>Raised by</dt><dd>@finding.CheckId</dd>
+                        </dl>
+                        <WhyPanel Explanation="finding.Explanation" Open="true" />
+                        @if (finding.Evidence.Count > 0)
+                        {
+                            <div class="od-label">Evidence</div>
+                            <ul>
+                                @foreach (var evidence in finding.Evidence)
+                                {
+                                    <li>
+                                        @if (evidence.Url is not null)
+                                        {
+                                            <a href="@evidence.Url">@evidence.Label</a>
+                                        }
+                                        else
+                                        {
+                                            @evidence.Label
+                                        }
+                                        @if (evidence.Command is not null)
+                                        {
+                                            <CommandBlock Command="@evidence.Command" />
+                                        }
+                                    </li>
+                                }
+                            </ul>
+                        }
+                        <div class="od-actions">
+                            @if (finding.Status == FindingStatus.Open)
+                            {
+                                <FluentButton OnClick="() => FindingService.Mute(finding.Key)">Mute</FluentButton>
+                                <FluentButton OnClick="() => FindingService.Resolve(finding.Key)">Resolve</FluentButton>
+                            }
+                            else
+                            {
+                                <FluentButton OnClick="() => FindingService.Reopen(finding.Key)">Reopen</FluentButton>
+                            }
+                        </div>
+                    </div>
+                }
+            </article>
+        }
+    </div>
+}
+
+@code {
+    private enum Filter { Open, Muted, Done, All }
+
+    private static readonly (Filter, string)[] Filters =
+        [(Filter.Open, "Open"), (Filter.Muted, "Muted"), (Filter.Done, "Resolved or cleared"), (Filter.All, "All")];
+
+    [SupplyParameterFromQuery(Name = "key")] public string? Key { get; set; }
+
+    private Filter _filter = Filter.Open;
+    private IReadOnlyList<Finding> _all = [];
+
+    private DateTimeOffset Now => Time.GetUtcNow();
+
+    private IReadOnlyList<Finding> Visible => _all.Where(f => Matches(f, _filter)).ToList();
+
+    protected override void OnInitialized()
+    {
+        _all = FindingService.All();
+        FindingService.Changed += OnChanged;
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (Key is not null && _all.FirstOrDefault(f => f.Key == Key) is { } linked && !Matches(linked, _filter))
+            _filter = Filter.All;
+    }
+
+    private int Count(Filter filter) => _all.Count(f => Matches(f, filter));
+
+    private static bool Matches(Finding finding, Filter filter) => filter switch
+    {
+        Filter.Open => finding.Status == FindingStatus.Open,
+        Filter.Muted => finding.Status == FindingStatus.Muted,
+        Filter.Done => finding.Status is FindingStatus.Resolved or FindingStatus.Cleared,
+        _ => true,
+    };
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        _all = FindingService.All();
+        StateHasChanged();
+    });
+
+    public void Dispose() => FindingService.Changed -= OnChanged;
+}

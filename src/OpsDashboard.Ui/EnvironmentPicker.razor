@@ -1,0 +1,41 @@
+@implements IDisposable
+@inject SettingsService Settings
+
+@if (Settings.Current.Environments.Count == 0)
+{
+    <a href="settings" class="od-muted">No environments yet. Add one in Settings.</a>
+}
+else
+{
+    <div class="od-env-picker" role="group" aria-label="Environments">
+        <span class="od-muted">Environments</span>
+        @foreach (var env in Settings.Current.Environments)
+        {
+            var on = Selected.Contains(env.Id);
+            <button type="button" class="od-chip @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")"
+                    @onclick="() => Toggle(env.Id)">@env.Name</button>
+        }
+    </div>
+}
+
+@code {
+    private HashSet<Guid> Selected => Settings.SelectedEnvironments().Select(e => e.Id).ToHashSet();
+
+    protected override void OnInitialized() => Settings.Changed += OnSettingsChanged;
+
+    private void Toggle(Guid id)
+    {
+        var selected = Selected;
+        if (!selected.Remove(id))
+            selected.Add(id);
+        if (selected.Count == 0)
+            return; // Keep at least one.
+
+        var all = Settings.Current.Environments.Count == selected.Count;
+        Settings.Update(s => s.SelectedEnvironments = all ? [] : selected.ToList());
+    }
+
+    private void OnSettingsChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Settings.Changed -= OnSettingsChanged;
+}

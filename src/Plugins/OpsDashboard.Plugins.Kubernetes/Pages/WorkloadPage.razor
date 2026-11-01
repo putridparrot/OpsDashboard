@@ -1,0 +1,320 @@
+@page "/kubernetes/workload"
+@using k8s
+@using k8s.Models
+@using OpsDashboard.Plugins.Kubernetes.Clusters
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject KubernetesService Kube
+@inject KubeClientFactory Clients
+@inject EventArchive Archive
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="@($"{Kind} {Name}")" Description="@($"{Ns} · {_data.Value?.Cluster.Cluster.Name}")">
+    <WhatItShows>
+        <p>The workload's pods with their state, a <code>kubectl describe</code>-style view, events (including ones Kubernetes
+            has already forgotten, from the app's archive) and, for a selected pod, the story of what happened to it and its last log lines.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Pods belong to the workload through owner references (pod → replica set → deployment, pod → job → cron job).
+            Environment variables show only their names and where their values come from, never the values.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @if (_data.Value is { } help)
+        {
+            <CommandBlock Command="@Commands.Kubectl(help.Cluster.Cluster, $"-n {Ns} describe {Kind.ToLowerInvariant()} {Name}")" />
+            <CommandBlock Command="@Commands.Kubectl(help.Cluster.Cluster, $"-n {Ns} get pods -o wide")" />
+            <CommandBlock Command="@Commands.Kubectl(help.Cluster.Cluster, $"-n {Ns} get events --sort-by=.lastTimestamp")" />
+        }
+    </SeeItYourself>
+</PageHeader>
+
+<p><a href="kubernetes?tab=workloads">← All workloads</a></p>
+<RefreshBar Data="_data" PageKey="kubernetes-workload" OnRefresh="RefreshAsync" />
+
+@if (_data.Value is { } view)
+{
+    @if (view.Cluster.Error is { } error)
+    {
+        <WhyPanel Explanation="error" Open="true" />
+    }
+    else
+    {
+        @if (view.Row is { } row)
+        {
+            <dl class="od-facts">
+                <dt>Ready</dt><dd>@row.Ready / @row.Desired</dd>
+                <dt>Images</dt><dd>@string.Join(", ", row.Images)</dd>
+                @if (row.HelmRelease is not null)
+                {
+                    <dt>Helm release</dt><dd>@row.HelmRelease @(row.Chart is null ? "" : $"({row.Chart})")</dd>
+                }
+                @if (row.LastRollout is { } rollout)
+                {
+                    <dt>Last rollout</dt><dd>@TimeText.Ago(rollout, Now)</dd>
+                }
+            </dl>
+        }
+        else if (Kind != "Pod")
+        {
+            <FluentMessageBar Intent="MessageIntent.Warning" AllowDismiss="false" Title="Not found">
+                This @Kind.ToLowerInvariant() isn't in the cluster any more, or its namespace isn't watched.
+            </FluentMessageBar>
+        }
+
+        @foreach (var p in view.Problems)
+        {
+            <article class="od-finding">
+                <div class="od-finding-head"><SeverityBadge Severity="p.Severity" /><span class="od-finding-title">@p.Title</span></div>
+                <div class="od-finding-body"><p>@p.Detail</p><WhyPanel Explanation="p.Why" Open="true" /></div>
+            </article>
+        }
+
+        <section>
+            <h2>Pods</h2>
+            <table class="od-table">
+                <thead><tr><th>Pod</th><th>Status</th><th>Ready</th><th>Restarts</th><th>Node</th><th>Age</th></tr></thead>
+                <tbody>
+                    @foreach (var pod in view.Pods)
+                    {
+                        var selected = pod.Metadata.Name == _pod;
+                        <tr class="od-clickable @(selected ? "od-row-selected" : "")" @onclick="() => SelectPodAsync(pod.Metadata.Name)">
+                            <td><button type="button" class="od-link" aria-pressed="@(selected ? "true" : "false")">@pod.Metadata.Name</button></td>
+                            <td>@PodStatus(pod)</td>
+                            <td>@(pod.Status?.ContainerStatuses?.Count(c => c.Ready) ?? 0) / @(pod.Spec?.Containers?.Count ?? 0)</td>
+                            <td>@(pod.Status?.ContainerStatuses?.Sum(c => c.RestartCount) ?? 0)</td>
+                            <td class="od-small">@pod.Spec?.NodeName</td>
+                            <td class="od-muted">@(KubeTime.Of(pod.Metadata.CreationTimestamp) is { } created ? TimeText.Ago(created, Now).Replace(" ago", "") : "")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </section>
+
+        @if (view.Pods.FirstOrDefault(p => p.Metadata.Name == _pod) is { } chosen)
+        {
+            <section class="od-columns">
+                <div>
+                    <h2>What happened to @chosen.Metadata.Name</h2>
+                    <ol class="od-story">
+                        @foreach (var step in PodStory.Build(chosen, PodEvents(view, chosen)))
+                        {
+                            <li class="od-story-@step.Tone.ToString().ToLowerInvariant()">
+                                <span class="od-muted od-small">@(step.At is { } at ? at.ToLocalTime().ToString("HH:mm:ss") : "now")</span>
+                                <span>@step.Text</span>
+                            </li>
+                        }
+                    </ol>
+                    <h3>Last log lines</h3>
+                    @if (_logs is null)
+                    {
+                        <FluentProgressRing Width="16px" />
+                    }
+                    else
+                    {
+                        @foreach (var (label, lines) in _logs)
+                        {
+                            <div class="od-label">@label</div>
+                            <pre class="od-pre">@lines</pre>
+                        }
+                    }
+                </div>
+                <div>
+                    <h2>Describe</h2>
+                    <DescribeView Sections="Describe.Pod(chosen)" />
+                </div>
+            </section>
+        }
+
+        @if (WorkloadDescribe(view) is { } sections)
+        {
+            <section>
+                <h2>Describe @Kind.ToLowerInvariant()</h2>
+                <DescribeView Sections="sections" />
+            </section>
+        }
+
+        <section>
+            <h2>Events</h2>
+            @{ var events = WorkloadEvents(view); }
+            @if (events.Count == 0)
+            {
+                <p class="od-muted">No events in the last @(Settings.Plugin<KubernetesSettings>(KubernetesPlugin.PluginId).EventRetentionDays) days.</p>
+            }
+            else
+            {
+                <table class="od-table">
+                    <thead><tr><th>When</th><th>Reason</th><th>Object</th><th>Message</th></tr></thead>
+                    <tbody>
+                        @foreach (var e in events)
+                        {
+                            <tr>
+                                <td class="od-muted" title="@e.LastSeen.ToLocalTime().ToString("g")">@TimeText.Ago(e.LastSeen, Now)</td>
+                                <td class="@(e.Type == "Warning" ? "od-warn" : "")">@e.Reason@(e.Count > 1 ? $" ×{e.Count}" : "")</td>
+                                <td class="od-small">@e.Kind @e.Name</td>
+                                <td class="od-small">@e.Message</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </section>
+    }
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "cluster")] public string ClusterKey { get; set; } = "";
+    [SupplyParameterFromQuery(Name = "kind")] public string Kind { get; set; } = "";
+    [SupplyParameterFromQuery(Name = "ns")] public string Ns { get; set; } = "";
+    [SupplyParameterFromQuery(Name = "name")] public string Name { get; set; } = "";
+
+    private sealed record WorkloadView(ClusterView Cluster, WorkloadRow? Row, IReadOnlyList<V1Pod> Pods, IReadOnlyList<KubeProblem> Problems);
+
+    private PageData<WorkloadView> _data = new();
+    private readonly CancellationTokenSource _leaving = new();
+    private string? _pod;
+    private IReadOnlyList<(string Label, string Lines)>? _logs;
+
+    private DateTimeOffset Now => Time.GetUtcNow();
+
+    private WorkloadRef Ref => new(Kind, Ns, Name);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _data = Cache.Get<WorkloadView>($"k8s-workload|{ClusterKey}|{Ref}");
+        _pod = null;
+        _logs = null;
+        if (!_data.HasValue)
+            await RefreshAsync();
+        else if (_data.Value!.Pods.FirstOrDefault() is { } first)
+            await SelectPodAsync(PickPod(_data.Value.Pods));
+    }
+
+    private Task RefreshAsync() =>
+        _data.RefreshAsync(async ct =>
+            {
+                var clusters = await Kube.ClustersAsync(Settings.Current.Environments, ct);
+                var cluster = clusters.Clusters.FirstOrDefault(c => ClusterKeys.Of(c) == ClusterKey)
+                    ?? throw new ExplainedException(new Explanation("k8s.cluster-gone", "Cluster not found",
+                        "That cluster isn't in any of your environments any more.", ["Check Settings → Environments."]));
+                var view = await Kube.ClusterAsync(cluster, ct);
+                var pods = view.Snapshot is { } s
+                    ? (Kind == "Pod" ? s.Pods.Where(p => p.Metadata.NamespaceProperty == Ns && p.Metadata.Name == Name).ToList() : Workloads.PodsOf(s, Ref))
+                    : [];
+                var podNames = pods.Select(p => p.Metadata.Name).ToHashSet();
+                var problems = view.Problems.Where(p => p.Workload == Ref || (p.Namespace == Ns && podNames.Contains(p.ObjectName))).ToList();
+                var result = new WorkloadView(view, view.Workloads.FirstOrDefault(w => w.Ref == Ref), pods, problems);
+                return new PageLoad<WorkloadView>(result, view.Snapshot?.BlindSpots ?? []);
+            },
+            ex => Explanations.Explain(ex, "Reading the workload"),
+            Time,
+            _leaving.Token)
+        .ContinueWith(async _ =>
+        {
+            if (_data.Value is { Pods.Count: > 0 } v && (_pod is null || v.Pods.All(p => p.Metadata.Name != _pod)))
+                await InvokeAsync(() => SelectPodAsync(PickPod(v.Pods)));
+        }, TaskScheduler.Default).Unwrap();
+
+    /// <summary>The pod most worth looking at first: one with restarts or not ready, else the newest.</summary>
+    private static string PickPod(IReadOnlyList<V1Pod> pods) =>
+        pods.OrderByDescending(p => p.Status?.ContainerStatuses?.Any(c => !c.Ready) == true)
+            .ThenByDescending(p => p.Status?.ContainerStatuses?.Sum(c => c.RestartCount) ?? 0)
+            .ThenByDescending(p => p.Metadata.CreationTimestamp)
+            .First().Metadata.Name;
+
+    private async Task SelectPodAsync(string pod)
+    {
+        _pod = pod;
+        _logs = null;
+        StateHasChanged();
+        if (_data.Value is not { } view || view.Pods.FirstOrDefault(p => p.Metadata.Name == pod) is not { } chosen)
+            return;
+        _logs = await LastLogLinesAsync(view.Cluster.Cluster, chosen);
+        StateHasChanged();
+    }
+
+    /// <summary>Each container's last lines; for a container that restarted, the previous run's too (that's where crashes are).</summary>
+    private async Task<IReadOnlyList<(string, string)>> LastLogLinesAsync(KubernetesCluster cluster, V1Pod pod)
+    {
+        var client = await Clients.GetAsync(cluster, _leaving.Token);
+        var result = new List<(string, string)>();
+        foreach (var status in pod.Status?.ContainerStatuses ?? [])
+        {
+            var runs = status.LastState?.Terminated is not null ? new[] { true, false } : [false];
+            foreach (var previous in runs)
+            {
+                var label = $"{status.Name}{(previous ? " (previous run)" : "")}";
+                try
+                {
+                    await using var stream = await client.CoreV1.ReadNamespacedPodLogAsync(
+                        pod.Metadata.Name, pod.Metadata.NamespaceProperty, container: status.Name, previous: previous, tailLines: 30,
+                        cancellationToken: _leaving.Token);
+                    using var reader = new StreamReader(stream);
+                    var text = await reader.ReadToEndAsync(_leaving.Token);
+                    result.Add((label, string.IsNullOrWhiteSpace(text) ? "(no output)" : text.TrimEnd()));
+                }
+                catch (Exception ex) when (!_leaving.IsCancellationRequested)
+                {
+                    result.Add((label, $"Couldn't read logs: {KubeErrors.Explain(Explanations, ex, "Reading logs", cluster).Summary}"));
+                }
+            }
+        }
+        return result;
+    }
+
+    private IEnumerable<PodEvent> PodEvents(WorkloadView view, V1Pod pod) =>
+        Archive.ForObject(view.Cluster.Key, Ns, pod.Metadata.Name, Now.AddDays(-7))
+            .Where(e => e.Name == pod.Metadata.Name)
+            .Select(e => e.ToPodEvent());
+
+    private IReadOnlyList<ArchivedEvent> WorkloadEvents(WorkloadView view)
+    {
+        var since = Now.AddDays(-Settings.Plugin<KubernetesSettings>(KubernetesPlugin.PluginId).EventRetentionDays);
+        var pods = view.Pods.Select(p => p.Metadata.Name).ToHashSet();
+        // Names of a workload's replica sets, jobs and pods all start with the workload's name.
+        return Archive.ForObject(view.Cluster.Key, Ns, Name, since)
+            .Where(e => e.Name == Name || pods.Contains(e.Name) || e.Kind is "ReplicaSet" or "Job")
+            .OrderByDescending(e => e.LastSeen)
+            .Take(200)
+            .ToList();
+    }
+
+    private IReadOnlyList<DescribeSection>? WorkloadDescribe(WorkloadView view)
+    {
+        if (view.Cluster.Snapshot is not { } s)
+            return null;
+        bool Is(V1ObjectMeta m) => m.NamespaceProperty == Ns && m.Name == Name;
+        return Kind switch
+        {
+            "Deployment" when s.Deployments.FirstOrDefault(d => Is(d.Metadata)) is { } d => Describe.Workload(Kind, d.Metadata, d.Spec?.Template,
+            [
+                ("Replicas", $"{d.Status?.ReadyReplicas ?? 0} ready, {d.Status?.UpdatedReplicas ?? 0} up to date, {d.Spec?.Replicas ?? 1} desired"),
+                ("Strategy", d.Spec?.Strategy?.Type ?? ""),
+                .. (d.Status?.Conditions ?? []).Select(c => ($"Condition {c.Type}", $"{c.Status} ({c.Reason}) {c.Message}")),
+            ]),
+            "StatefulSet" when s.StatefulSets.FirstOrDefault(x => Is(x.Metadata)) is { } x => Describe.Workload(Kind, x.Metadata, x.Spec?.Template,
+                [("Replicas", $"{x.Status?.ReadyReplicas ?? 0} ready of {x.Spec?.Replicas ?? 1}"), ("Revision", $"{x.Status?.CurrentRevision} → {x.Status?.UpdateRevision}")]),
+            "DaemonSet" when s.DaemonSets.FirstOrDefault(x => Is(x.Metadata)) is { } x => Describe.Workload(Kind, x.Metadata, x.Spec?.Template,
+                [("Pods", $"{x.Status?.NumberReady ?? 0} ready of {x.Status?.DesiredNumberScheduled ?? 0} scheduled")]),
+            "CronJob" when s.CronJobs.FirstOrDefault(x => Is(x.Metadata)) is { } x => Describe.Workload(Kind, x.Metadata, x.Spec?.JobTemplate?.Spec?.Template,
+            [
+                ("Schedule", $"{x.Spec?.Schedule}{(x.Spec?.TimeZone is { } tz ? $" ({tz})" : "")}"),
+                ("Suspended", x.Spec?.Suspend == true ? "yes" : "no"),
+                ("Last scheduled", KubeTime.Of(x.Status?.LastScheduleTime)?.ToLocalTime().ToString("g") ?? "never"),
+                ("Last succeeded", KubeTime.Of(x.Status?.LastSuccessfulTime)?.ToLocalTime().ToString("g") ?? "never"),
+            ]),
+            _ => null,
+        };
+    }
+
+    private static string PodStatus(V1Pod pod) =>
+        pod.Status?.ContainerStatuses?.Select(c => c.State?.Waiting?.Reason ?? c.State?.Terminated?.Reason).FirstOrDefault(r => r is not null)
+        ?? pod.Status?.Reason ?? pod.Status?.Phase ?? "";
+
+    public void Dispose()
+    {
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

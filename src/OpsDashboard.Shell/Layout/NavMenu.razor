@@ -1,0 +1,40 @@
+@implements IDisposable
+@inject PluginCatalog Plugins
+@inject FindingService Findings
+
+<nav class="od-nav" aria-label="Main">
+    <FluentNavMenu Width="220" Title="Main menu">
+        <FluentNavLink Href="" Match="NavLinkMatch.All" Icon="@(new Icons.Regular.Size20.Board())">Overview</FluentNavLink>
+        <FluentNavLink Href="findings" Icon="@(new Icons.Regular.Size20.Warning())">
+            Findings
+            @if (_openFindings > 0)
+            {
+                <span class="od-count">@_openFindings</span>
+            }
+        </FluentNavLink>
+        @foreach (var item in Plugins.NavItems)
+        {
+            <FluentNavLink Href="@item.Href" Icon="@NavIcons.Resolve(item.Icon)">@item.Title</FluentNavLink>
+        }
+        <FluentNavLink Href="plugins" Icon="@(new Icons.Regular.Size20.PuzzlePiece())">Plugins</FluentNavLink>
+        <FluentNavLink Href="settings" Icon="@(new Icons.Regular.Size20.Settings())">Settings</FluentNavLink>
+    </FluentNavMenu>
+</nav>
+
+@code {
+    private int _openFindings;
+
+    protected override void OnInitialized()
+    {
+        _openFindings = Findings.Open().Count;
+        Findings.Changed += OnFindingsChanged;
+    }
+
+    private void OnFindingsChanged() => InvokeAsync(() =>
+    {
+        _openFindings = Findings.Open().Count;
+        StateHasChanged();
+    });
+
+    public void Dispose() => Findings.Changed -= OnFindingsChanged;
+}

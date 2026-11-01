@@ -1,0 +1,47 @@
+@* A panel that slides in from the right: help, "see it yourself", scope pickers. Esc or the backdrop closes it. *@
+@if (Open)
+{
+    <div class="od-flyout-backdrop" @onclick="CloseAsync"></div>
+    <aside class="od-flyout" role="dialog" aria-modal="true" aria-label="@Title" tabindex="-1"
+           @ref="_panel" @onkeydown="KeyDownAsync">
+        <header class="od-flyout-head">
+            <h2>@Title</h2>
+            <FluentButton Appearance="Appearance.Stealth" Title="Close" IconStart="@(new Icons.Regular.Size20.Dismiss())" OnClick="CloseAsync" />
+        </header>
+        <div class="od-flyout-body">
+            @ChildContent
+        </div>
+    </aside>
+}
+
+@code {
+    [Parameter] public bool Open { get; set; }
+
+    [Parameter] public EventCallback<bool> OpenChanged { get; set; }
+
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private ElementReference _panel;
+    private bool _wasOpen;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Open && !_wasOpen)
+            await _panel.FocusAsync();
+        _wasOpen = Open;
+    }
+
+    private async Task KeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            await CloseAsync();
+    }
+
+    private Task CloseAsync()
+    {
+        Open = false;
+        return OpenChanged.InvokeAsync(false);
+    }
+}

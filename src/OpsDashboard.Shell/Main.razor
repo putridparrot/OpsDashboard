@@ -1,0 +1,42 @@
+@implements IDisposable
+@inject PluginCatalog Plugins
+@inject SettingsService Settings
+@inject IDesktopHost Host
+@inject IJSRuntime JS
+
+<FluentDesignTheme Mode="@Mode" OnLuminanceChanged="LuminanceChangedAsync" />
+
+<Router AppAssembly="typeof(Main).Assembly" AdditionalAssemblies="Plugins.EnabledAssemblies">
+    <Found Context="routeData">
+        <RouteView RouteData="routeData" DefaultLayout="typeof(MainLayout)" />
+        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+    </Found>
+    <NotFound>
+        <LayoutView Layout="typeof(MainLayout)">
+            <h1>Not found</h1>
+            <p>There's no page here. It may belong to a plugin that's turned off in Settings.</p>
+        </LayoutView>
+    </NotFound>
+</Router>
+
+@code {
+    private DesignThemeModes Mode => Settings.Current.Theme switch
+    {
+        ThemeChoice.Light => DesignThemeModes.Light,
+        ThemeChoice.Dark => DesignThemeModes.Dark,
+        _ => DesignThemeModes.System,
+    };
+
+    protected override void OnInitialized() => Settings.Changed += OnSettingsChanged;
+
+    /// <summary>Fluent works out the effective theme (including "System"); our own CSS and the host follow it.</summary>
+    private async Task LuminanceChangedAsync(LuminanceChangedEventArgs e)
+    {
+        await JS.InvokeVoidAsync("opsDashboard.setTheme", e.IsDark);
+        Host.ThemeChanged(e.IsDark);
+    }
+
+    private void OnSettingsChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Settings.Changed -= OnSettingsChanged;
+}

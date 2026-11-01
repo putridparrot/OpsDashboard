@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <!-- The macOS / Linux host (it also runs on Windows, without a tray). The Windows host with tray support is OpsDashboard.Windows. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>OpsDashboard</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Photino.Blazor" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OpsDashboard.Shell\OpsDashboard.Shell.csproj" />
+    <!-- Plugins are referenced only so they're built and copied next to the app; they are discovered at start-up. -->
+    <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Azure\OpsDashboard.Plugins.Azure.csproj" />
+    <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Inventory\OpsDashboard.Plugins.Inventory.csproj" />
+    <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Kubernetes\OpsDashboard.Plugins.Kubernetes.csproj" />
+    <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Queries\OpsDashboard.Plugins.Queries.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

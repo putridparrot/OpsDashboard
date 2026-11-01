@@ -1,0 +1,238 @@
+@page "/"
+@implements IDisposable
+@inject FindingService Findings
+@inject MonitorScheduler Scheduler
+@inject SettingsService Settings
+@inject TimeProvider Time
+@inject ServiceHealthService Health
+@inject IEnumerable<IOverviewContributor> Contributors
+
+<PageHeader Title="Overview" Description="@Today">
+    <WhatItShows>
+        <p>The page the app opens on: open findings by severity, the state of each background check, blind spots
+            (things no check could look at) and upcoming planned maintenance.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Background checks run on their own schedule while the app is open. Each run reports the problems it sees;
+            repeats are merged into one finding, and a finding that stops being reported is marked Cleared.
+            Everything here is read from the app's local database, so it shows at once.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <p>Each finding's "Why?" includes the CLI command that shows the same problem.</p>
+    </SeeItYourself>
+</PageHeader>
+
+@if (Settings.Current.Environments.Count == 0)
+{
+    <FluentMessageBar Intent="MessageIntent.Info" AllowDismiss="false" Title="Start here">
+        Add an environment (for example "prod") and the cloud subscriptions it covers in <a href="settings">Settings</a>.
+        Checks start working as soon as there's something to check.
+    </FluentMessageBar>
+}
+
+<section class="od-tiles" aria-label="Open findings by severity">
+    @foreach (var severity in new[] { Severity.Critical, Severity.Error, Severity.Warning, Severity.Info })
+    {
+        var count = _open.Count(f => f.Severity == severity);
+        <a class="od-tile od-tile-@severity.ToString().ToLowerInvariant() @(count == 0 ? "zero" : "")" href="findings">
+            <span class="od-tile-count">@count</span>
+            <span class="od-tile-label">@severity</span>
+        </a>
+    }
+</section>
+
+@if (_pinned.Count > 0)
+{
+    <section>
+        <h2>Pinned</h2>
+        <div class="od-pins">
+            @foreach (var item in _pinned)
+            {
+                <article class="od-pin @(item.Severity is { } s ? $"od-pin-{s.ToString().ToLowerInvariant()}" : "")" @key="item.Key">
+                    <h3>@item.Title</h3>
+                    <DynamicComponent Type="item.Component" Parameters="item.Parameters.ToDictionary(p => p.Key, p => p.Value)" />
+                </article>
+            }
+        </div>
+    </section>
+}
+
+<div class="od-columns">
+    <section>
+        <h2>Open findings</h2>
+        @if (_open.Count == 0)
+        {
+            <p class="od-muted">Nothing open.</p>
+        }
+        else
+        {
+            <ul class="od-list">
+                @foreach (var finding in _open.Take(10))
+                {
+                    <li>
+                        <SeverityBadge Severity="finding.Severity" />
+                        <a href="findings?key=@Uri.EscapeDataString(finding.Key)">@finding.Title</a>
+                        <span class="od-muted od-small">since @TimeText.Ago(finding.FirstSeen, Now)</span>
+                    </li>
+                }
+            </ul>
+            @if (_open.Count > 10)
+            {
+                <a href="findings">All @_open.Count open findings</a>
+            }
+        }
+    </section>
+
+    <section>
+        <h2>Background checks</h2>
+        <table class="od-table">
+            <thead>
+                <tr><th>Check</th><th>Last run</th><th>Result</th><th></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var task in Scheduler.Tasks)
+                {
+                    var run = _runs.GetValueOrDefault(task.Id);
+                    <tr>
+                        <td><span title="@task.Description">@task.Name</span></td>
+                        <td class="od-muted">@(run is null ? "Not yet" : TimeText.Ago(run.StartedAt, Now))</td>
+                        <td>
+                            @if (run is null)
+                            {
+                                <span class="od-muted">Waiting</span>
+                            }
+                            else if (!run.Succeeded)
+                            {
+                                <span class="od-bad">Failed</span>
+                                <WhyPanel Explanation="run.Explanation" />
+                            }
+                            else
+                            {
+                                <span class="od-good">OK</span>
+                                <span class="od-muted od-small">@run.FindingCount problem(s)</span>
+                            }
+                        </td>
+                        <td>
+                            <FluentButton Appearance="Appearance.Lightweight" Disabled="_running.Contains(task.Id)"
+                                          OnClick="() => RunNowAsync(task.Id)">Run now</FluentButton>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </section>
+</div>
+
+<BlindSpotList Items="_blindSpots" />
+
+<section>
+    <h2>Planned maintenance</h2>
+    @if (!Health.HasProviders)
+    {
+        <p class="od-muted">Not checked: no enabled plugin reports provider health.</p>
+    }
+    else if (Health.Latest is not { } health)
+    {
+        <p class="od-muted">Checking… (the Provider health check runs every 10 minutes).</p>
+    }
+    else
+    {
+        var upcoming = HealthRules.UpcomingMaintenance(health.Events, Now);
+        @if (upcoming.Count == 0)
+        {
+            <p class="od-muted">None scheduled for your subscriptions (checked @TimeText.Ago(health.At, Now)).</p>
+        }
+        else
+        {
+            <ul class="od-list">
+                @foreach (var m in upcoming.Take(8))
+                {
+                    <li>
+                        <span class="od-tag">@(HealthRules.InProgress(m, Now) ? "in progress" : m.Start?.ToLocalTime().ToString("ddd d MMM HH:mm"))</span>
+                        <span>@m.Title</span>
+                        <span class="od-muted od-small">@string.Join(", ", m.Services.Take(3)) · @string.Join(", ", m.Regions.Take(3))</span>
+                    </li>
+                }
+            </ul>
+            <p class="od-muted od-small">Checked @TimeText.Ago(health.At, Now).</p>
+        }
+    }
+</section>
+
+@code {
+    private IReadOnlyList<Finding> _open = [];
+    private Dictionary<string, CheckRun> _runs = [];
+    private IReadOnlyList<BlindSpot> _blindSpots = [];
+    private IReadOnlyList<OverviewItem> _pinned = [];
+    private readonly HashSet<string> _running = [];
+
+    private readonly CancellationTokenSource _leaving = new();
+
+    private DateTimeOffset Now => Time.GetUtcNow();
+
+    /// <summary>Local date and time, e.g. "Sunday 1 November 2026 · 16:42".</summary>
+    private string Today => Time.GetLocalNow().ToString("dddd d MMMM yyyy · HH:mm");
+
+    protected override void OnInitialized()
+    {
+        Load();
+        Findings.Changed += OnChanged;
+        Scheduler.Changed += OnChanged;
+        Health.Changed += OnChanged;
+        foreach (var contributor in Contributors)
+            contributor.Changed += OnChanged;
+        _ = TickAsync();
+    }
+
+    /// <summary>Keeps the clock (and every "n min ago") current while the page is open.</summary>
+    private async Task TickAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15), Time);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_leaving.Token))
+                await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void Load()
+    {
+        _open = Findings.Open();
+        _runs = Scheduler.LatestRuns().ToDictionary(r => r.CheckId);
+        _blindSpots = _runs.Values.SelectMany(r => r.BlindSpots).ToList();
+        _pinned = Contributors.SelectMany(c => c.Items()).OrderBy(i => i.Order).ThenBy(i => i.Title).ToList();
+    }
+
+    private async Task RunNowAsync(string checkId)
+    {
+        _running.Add(checkId);
+        try
+        {
+            await Scheduler.RunNowAsync(checkId, CancellationToken.None);
+        }
+        finally
+        {
+            _running.Remove(checkId);
+        }
+    }
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        Load();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        Findings.Changed -= OnChanged;
+        Scheduler.Changed -= OnChanged;
+        Health.Changed -= OnChanged;
+        foreach (var contributor in Contributors)
+            contributor.Changed -= OnChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

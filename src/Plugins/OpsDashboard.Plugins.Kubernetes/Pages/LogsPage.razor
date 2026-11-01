@@ -1,0 +1,185 @@
+@page "/kubernetes/logs"
+@implements IAsyncDisposable
+@inject LogStreamer Streamer
+@inject SettingsService Settings
+@inject PageCache Cache
+@inject TimeProvider Time
+
+<PageHeader Title="Live logs" Description="Follow every pod whose name contains some text, across clusters, as one stream." ShowEnvironments="true">
+    <WhatItShows>
+        <p>Log lines from every running pod (all containers) whose name contains the text you type, in the clusters of
+            the selected environments, merged into one stream. Each pod has its own colour.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>The app looks for matching pods every @LogStreamer.DiscoveryInterval.TotalSeconds seconds and follows each one's log
+            stream directly from the Kubernetes API, so new pods from a rollout join automatically. It keeps the newest
+            20,000 lines. The line filter and pause only change what's shown; following carries on.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <CommandBlock Command="@($"kubectl logs -f --all-containers --prefix --max-log-requests 20 -l <label selector> -n <namespace>")" />
+        <p class="od-muted">kubectl follows one namespace and label selector at a time; this page follows by name across clusters.</p>
+    </SeeItYourself>
+</PageHeader>
+
+<form class="od-toolbar" @onsubmit="StartAsync">
+    <FluentTextField @bind-Value="_state.Match" Placeholder="Pod name contains…" list="od-log-suggestions" Style="min-width: 20rem;" aria-label="Pod name contains" />
+    <datalist id="od-log-suggestions">
+        @foreach (var name in _suggestions)
+        {
+            <option value="@name"></option>
+        }
+    </datalist>
+    <FluentCheckbox @bind-Value="_state.OnlyNew" Label="Only new lines from now" />
+    @if (Streamer.Running)
+    {
+        <FluentButton Appearance="Appearance.Accent" OnClick="StopAsync">Stop</FluentButton>
+    }
+    else
+    {
+        <FluentButton Type="ButtonType.Submit" Appearance="Appearance.Accent" Disabled="string.IsNullOrWhiteSpace(_state.Match)">Follow</FluentButton>
+    }
+</form>
+
+<BlindSpotList Items="Streamer.Problems" />
+
+@if (Streamer.Running || Streamer.Streams.Count > 0)
+{
+    <div class="od-toolbar">
+        <FluentSearch @bind-Value="_lineFilter" @bind-Value:after="Render" Immediate="true" Placeholder="Show only lines containing…" Style="min-width: 20rem;" />
+        <FluentButton OnClick="TogglePause">@(_paused ? $"Resume ({Math.Max(0, Streamer.Buffer.Version - _pausedAt)} new)" : "Pause")</FluentButton>
+        <span class="od-muted od-small">@Streamer.Buffer.Count lines@(Streamer.Buffer.Dropped > 0 ? $" (oldest {Streamer.Buffer.Dropped} dropped)" : "")</span>
+    </div>
+
+    @if (Streamer.Streams.Count > 0)
+    {
+        <ul class="od-log-legend" aria-label="Followed containers">
+            @foreach (var s in Streamer.Streams)
+            {
+                <li class="od-log-c@(s.Index % 8)">
+                    <span class="od-log-swatch"></span>@s.Label <span class="od-muted od-small">@s.Cluster.Name/@s.Namespace</span>
+                    @if (s.State == StreamState.Ended)
+                    {
+                        <span class="od-tag">ended</span>
+                    }
+                    else if (s.State == StreamState.Failed)
+                    {
+                        <span class="od-bad od-small">failed</span>
+                        <WhyPanel Explanation="s.Problem" />
+                    }
+                </li>
+            }
+        </ul>
+    }
+    else if (Streamer.LastDiscovery is not null)
+    {
+        <FluentMessageBar Intent="MessageIntent.Info" AllowDismiss="false" Title="Nothing matches">
+            No running pod's name contains "@Streamer.Match" in @(Streamer.Searched.Count == 0 ? "any cluster" : string.Join("; ", Streamer.Searched)).
+            Still looking every @LogStreamer.DiscoveryInterval.TotalSeconds seconds.
+        </FluentMessageBar>
+    }
+    else
+    {
+        <p class="od-muted">Looking for pods…</p>
+    }
+
+    <div class="od-log" role="log" aria-live="off">
+        @foreach (var line in Enumerable.Reverse(_shown))
+        {
+            <div class="od-log-line od-log-c@(line.Stream % 8)" @key="line.Seq">
+                <span class="od-log-time">@(line.At?.ToLocalTime().ToString("HH:mm:ss.fff"))</span>
+                <span class="od-log-src">@Label(line.Stream)</span>
+                <span class="od-log-text">@line.Text</span>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private const int MaxShown = 1000;
+
+    private sealed class LogsState
+    {
+        public string? Match { get; set; }
+        public bool OnlyNew { get; set; }
+    }
+
+    private LogsState _state = default!;
+    private IReadOnlyList<string> _suggestions = [];
+    private IReadOnlyList<LogLine> _shown = [];
+    private string? _lineFilter;
+    private bool _paused;
+    private long _pausedAt;
+    private long _rendered = -1;
+    private readonly CancellationTokenSource _leaving = new();
+
+    protected override void OnInitialized()
+    {
+        _state = Cache.State<LogsState>("kubernetes-logs");
+        _ = PollAsync();
+        _ = LoadSuggestionsAsync();
+    }
+
+    private async Task LoadSuggestionsAsync()
+    {
+        try
+        {
+            _suggestions = await Streamer.SuggestionsAsync(Settings.SelectedEnvironments(), _leaving.Token);
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private Task StartAsync() =>
+        string.IsNullOrWhiteSpace(_state.Match) ? Task.CompletedTask : Streamer.StartAsync(_state.Match, Settings.SelectedEnvironments(), _state.OnlyNew);
+
+    private Task StopAsync() => Streamer.StopAsync();
+
+    private void TogglePause()
+    {
+        _paused = !_paused;
+        _pausedAt = Streamer.Buffer.Version;
+        if (!_paused)
+            Render();
+    }
+
+    /// <summary>Re-renders at most a few times a second, and only when something changed.</summary>
+    private async Task PollAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(400));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_leaving.Token))
+            {
+                if (!_paused && Streamer.Buffer.Version != _rendered)
+                    await InvokeAsync(Render);
+                else
+                    await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void Render()
+    {
+        _rendered = Streamer.Buffer.Version;
+        var filter = _lineFilter;
+        _shown = Streamer.Buffer.Tail(MaxShown,
+            string.IsNullOrWhiteSpace(filter) ? null : l => l.Text.Contains(filter, StringComparison.OrdinalIgnoreCase));
+        StateHasChanged();
+    }
+
+    /// <summary>Pods of one workload share a long prefix, so lines show what tells them apart: the pod's last segment.</summary>
+    private string Label(int stream) =>
+        Streamer.Streams.FirstOrDefault(s => s.Index == stream) is { } s ? $"…{s.Pod[(s.Pod.LastIndexOf('-') + 1)..]}/{s.Container}" : "";
+
+    public async ValueTask DisposeAsync()
+    {
+        _leaving.Cancel();
+        _leaving.Dispose();
+        await Streamer.DisposeAsync();
+    }
+}

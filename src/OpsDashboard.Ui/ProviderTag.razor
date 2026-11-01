@@ -1,0 +1,8 @@
+<span class="od-provider" title="@Source">@Provider</span>
+
+@code {
+    [Parameter] public string? Provider { get; set; }
+
+    /// <summary>Where the item came from, e.g. "Azure Resource Graph"; shown on hover.</summary>
+    [Parameter] public string? Source { get; set; }
+}

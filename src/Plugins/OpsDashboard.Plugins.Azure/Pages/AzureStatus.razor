@@ -1,0 +1,241 @@
+@page "/azure/status"
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject ServiceHealthService Health
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="Azure status" Description="Outages, planned maintenance and advisories Azure reports for your subscriptions, and resources it reports as unhealthy." ShowEnvironments="true">
+    <WhatItShows>
+        <p>Azure Service Health events for the subscriptions in the selected environments: active service issues, planned
+            maintenance, health and security advisories, and what was resolved in the last
+            @((int)ServiceHealthService.History.TotalDays) days. Below them, Resource Health: resources Azure reports as
+            unavailable, degraded or unknown.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Both come from Azure Resource Graph (the ServiceHealthResources and HealthResources tables), with your own sign-in;
+            Reader on the subscription is enough. Service Health events apply to whole subscriptions; Resource Health is limited
+            to the resource groups in your environments. The background "Provider health" check raises active issues,
+            advisories and maintenance starting within 3 days as findings.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in _data.Value?.Commands ?? [])
+        {
+            <CommandBlock Command="@command" />
+        }
+    </SeeItYourself>
+</PageHeader>
+
+<RefreshBar Data="_data" PageKey="azure-status" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="_data.BlindSpots" />
+
+@if (_data.Value is { } health)
+{
+    var issues = Of(health, HealthEventKind.ServiceIssue).Where(e => e.Active).ToList();
+    var maintenance = HealthRules.UpcomingMaintenance(health.Events, Now);
+    var advisories = health.Events.Where(e => e.Active && e.Kind is HealthEventKind.HealthAdvisory or HealthEventKind.SecurityAdvisory).ToList();
+    var resolved = health.Events.Where(e => !e.Active).ToList();
+
+    <section class="od-tiles" aria-label="Summary">
+        @Tile("Active service issues", issues.Count, "error")
+        @Tile("Upcoming maintenance", maintenance.Count, "info")
+        @Tile("Advisories", advisories.Count, "warning")
+        @Tile("Unhealthy resources", health.Resources.Count, health.Resources.Any(r => r.State == "Unavailable") ? "critical" : "warning")
+    </section>
+
+    <section>
+        <h2>Service issues</h2>
+        @if (issues.Count == 0)
+        {
+            <p class="od-muted">No active Azure service issues affect your subscriptions.</p>
+        }
+        @EventTable(issues)
+    </section>
+
+    <section>
+        <h2>Planned maintenance</h2>
+        @if (maintenance.Count == 0)
+        {
+            <p class="od-muted">No planned maintenance is scheduled for your subscriptions.</p>
+        }
+        @EventTable(maintenance)
+    </section>
+
+    <section>
+        <h2>Advisories</h2>
+        @if (advisories.Count == 0)
+        {
+            <p class="od-muted">No active health or security advisories.</p>
+        }
+        @EventTable(advisories)
+    </section>
+
+    <section>
+        <h2>Resource health</h2>
+        @if (health.Resources.Count == 0)
+        {
+            <p class="od-muted">Azure reports every resource in your environments as available.</p>
+        }
+        else
+        {
+            <table class="od-table">
+                <thead><tr><th>Resource</th><th>State</th><th>Why</th><th>Since</th><th>Environment</th></tr></thead>
+                <tbody>
+                    @foreach (var r in health.Resources.OrderBy(r => r.State == "Unavailable" ? 0 : 1).ThenBy(r => r.Name))
+                    {
+                        <tr>
+                            <td>@r.Name <span class="od-muted od-small">@r.ResourceType</span></td>
+                            <td class="@(r.State == "Unavailable" ? "od-bad" : "od-warn")">@r.State</td>
+                            <td class="od-small">@r.Summary @(r.Reason is { Length: > 0 } reason ? $"({reason})" : "")</td>
+                            <td class="od-muted">@(r.Since is { } since ? TimeText.Ago(since, Now) : "")</td>
+                            <td class="od-small">@r.EnvironmentName</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </section>
+
+    <section>
+        <h2>Resolved in the last @((int)ServiceHealthService.History.TotalDays) days</h2>
+        @if (resolved.Count == 0)
+        {
+            <p class="od-muted">Nothing.</p>
+        }
+        @EventTable(resolved)
+    </section>
+}
+
+<Flyout @bind-Open="_detailOpen" Title="@(_detail?.Title ?? "")">
+    @if (_detail is { } e)
+    {
+        <dl class="od-facts">
+            <dt>Type</dt><dd>@Label(e.Kind) · @(e.Active ? "active" : "resolved")</dd>
+            @if (e.Start is { } start)
+            {
+                <dt>Impact</dt><dd>@start.ToLocalTime().ToString("g") → @(e.End?.ToLocalTime().ToString("g") ?? "ongoing")</dd>
+            }
+            @if (e.LastUpdated is { } updated)
+            {
+                <dt>Last update</dt><dd>@TimeText.Ago(updated, Now)</dd>
+            }
+            <dt>Services</dt><dd>@string.Join(", ", e.Services)</dd>
+            <dt>Regions</dt><dd>@string.Join(", ", e.Regions)</dd>
+            <dt>Environments</dt><dd>@e.EnvironmentName</dd>
+            <dt>Tracking id</dt><dd><code>@e.TrackingId</code></dd>
+        </dl>
+        <section>
+            <h3>What Azure says</h3>
+            <p class="od-prewrap">@e.Summary</p>
+        </section>
+        <section>
+            <h3>See it yourself</h3>
+            <CommandBlock Command="@($"az graph query -q \"ServiceHealthResources | where name =~ '{e.TrackingId}' | project properties\"")" />
+        </section>
+    }
+</Flyout>
+
+@code {
+    private PageData<HealthOverview> _data = default!;
+    private readonly CancellationTokenSource _leaving = new();
+    private HealthEvent? _detail;
+    private bool _detailOpen;
+
+    private DateTimeOffset Now => Time.GetUtcNow();
+
+    protected override async Task OnInitializedAsync()
+    {
+        Settings.Changed += OnSettingsChanged;
+        await LoadAsync();
+    }
+
+    private string CacheKey() =>
+        "azure-status|" + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.ScopesFor(ProviderNames.Azure).Select(s => s.Id))}"));
+
+    private async Task LoadAsync()
+    {
+        _data = Cache.Get<HealthOverview>(CacheKey());
+        if (!_data.HasValue && Settings.SelectedEnvironments().Count > 0)
+            await RefreshAsync();
+    }
+
+    private Task RefreshAsync()
+    {
+        var environments = Settings.SelectedEnvironments();
+        return _data.RefreshAsync(
+            async ct =>
+            {
+                var health = await Health.GetAsync(environments, ct, ProviderNames.Azure);
+                return new PageLoad<HealthOverview>(health, health.BlindSpots);
+            },
+            ex => Explanations.Explain(ex, "Reading Azure status", ProviderNames.Azure),
+            Time,
+            _leaving.Token);
+    }
+
+    private static IEnumerable<HealthEvent> Of(HealthOverview h, HealthEventKind kind) => h.Events.Where(e => e.Kind == kind);
+
+    private static string Label(HealthEventKind kind) => kind switch
+    {
+        HealthEventKind.ServiceIssue => "Service issue",
+        HealthEventKind.PlannedMaintenance => "Planned maintenance",
+        HealthEventKind.SecurityAdvisory => "Security advisory",
+        _ => "Health advisory",
+    };
+
+    private void Open(HealthEvent e)
+    {
+        _detail = e;
+        _detailOpen = true;
+    }
+
+    private RenderFragment Tile(string label, int count, string severity) =>
+        @<div class="od-tile od-tile-@severity @(count == 0 ? "zero" : "")">
+            <span class="od-tile-count">@count</span>
+            <span class="od-tile-label">@label</span>
+        </div>;
+
+    private RenderFragment EventTable(IReadOnlyList<HealthEvent> events) =>
+        @<text>
+            @if (events.Count > 0)
+            {
+                <table class="od-table">
+                    <thead><tr><th>Event</th><th>Services</th><th>Regions</th><th>When</th><th>Updated</th><th>Environment</th></tr></thead>
+                    <tbody>
+                        @foreach (var e in events)
+                        {
+                            <tr class="od-clickable" @onclick="() => Open(e)">
+                                <td><button type="button" class="od-link">@e.Title</button> <span class="od-muted od-small">@Label(e.Kind)</span></td>
+                                <td class="od-small">@string.Join(", ", e.Services.Take(4))@(e.Services.Count > 4 ? "…" : "")</td>
+                                <td class="od-small">@string.Join(", ", e.Regions.Take(4))@(e.Regions.Count > 4 ? "…" : "")</td>
+                                <td class="od-small">
+                                    @if (e.Start is { } start)
+                                    {
+                                        @(HealthRules.InProgress(e, Now) ? "now, " : "")@start.ToLocalTime().ToString("g")@(e.End is { } end ? $" → {end.ToLocalTime():g}" : "")
+                                    }
+                                </td>
+                                <td class="od-muted">@(e.LastUpdated is { } u ? TimeText.Ago(u, Now) : "")</td>
+                                <td class="od-small">@e.EnvironmentName</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </text>;
+
+    private void OnSettingsChanged() => InvokeAsync(async () =>
+    {
+        if (ReferenceEquals(_data, Cache.Get<HealthOverview>(CacheKey())))
+            return;
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

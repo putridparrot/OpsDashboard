@@ -1,0 +1,17 @@
+@foreach (var section in Sections)
+{
+    <div class="od-describe">
+        <div class="od-label">@section.Title</div>
+        <dl class="od-facts">
+            @foreach (var (label, value) in section.Rows)
+            {
+                <dt>@label</dt>
+                <dd>@value</dd>
+            }
+        </dl>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<DescribeSection> Sections { get; set; } = [];
+}

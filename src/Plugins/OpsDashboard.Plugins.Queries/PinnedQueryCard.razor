@@ -1,0 +1,70 @@
+@* A pinned query on the Overview: its latest result (a single number, or the first rows), when it ran, and Run now. *@
+@implements IDisposable
+@inject QueryService Queries
+@inject TimeProvider Time
+
+@if (Queries.Find(QueryId) is { } query)
+{
+    var run = Queries.Latest(QueryId);
+    @if (run?.Result is { } result)
+    {
+        @if (result.SingleValue is { } value)
+        {
+            <div class="od-big-number">@value</div>
+        }
+        else
+        {
+            <ResultTable Result="result" MaxRows="5" MaxColumns="4" />
+        }
+    }
+    else if (run is null)
+    {
+        <p class="od-muted">Waiting for its first run.</p>
+    }
+    @if (run?.Problem is { } problem)
+    {
+        <WhyPanel Explanation="problem" />
+    }
+    <div class="od-pin-foot">
+        <span class="od-muted od-small">
+            @(run?.Result is { } r ? QueryRules.Measure(r) + " · " : "")@(run is null ? "" : $"updated {TimeText.Ago(run.At, Time.GetUtcNow())} · ")every @query.RefreshMinutes min
+            @if (query.AlertWhenRowsAbove is { } limit)
+            {
+                <span> · alert above @limit</span>
+            }
+        </span>
+        <span>
+            <FluentButton Appearance="Appearance.Lightweight" Loading="_running" OnClick="() => RunAsync(query)">Run now</FluentButton>
+            <a href="queries?id=@QueryId">Open</a>
+        </span>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public Guid QueryId { get; set; }
+
+    private bool _running;
+
+    protected override void OnInitialized() => Queries.Ran += OnRan;
+
+    private async Task RunAsync(SavedQuery query)
+    {
+        _running = true;
+        try
+        {
+            await Queries.RunAsync(query, CancellationToken.None);
+        }
+        finally
+        {
+            _running = false;
+        }
+    }
+
+    private void OnRan(Guid id)
+    {
+        if (id == QueryId)
+            InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose() => Queries.Ran -= OnRan;
+}

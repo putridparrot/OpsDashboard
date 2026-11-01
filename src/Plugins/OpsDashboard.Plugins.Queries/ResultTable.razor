@@ -1,0 +1,44 @@
+@if (Result.Columns.Count == 0)
+{
+    <p class="od-muted">No rows.</p>
+}
+else
+{
+    <div class="od-result">
+        <table class="od-table">
+            <thead>
+                <tr>
+                    @foreach (var column in Result.Columns.Take(MaxColumns))
+                    {
+                        <th>@column</th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in Result.Rows.Take(MaxRows))
+                {
+                    <tr>
+                        @foreach (var cell in row.Take(MaxColumns))
+                        {
+                            <td class="od-small">@cell</td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    @if (Result.Rows.Count > MaxRows || Result.Columns.Count > MaxColumns)
+    {
+        <p class="od-muted od-small">
+            Showing @Math.Min(MaxRows, Result.Rows.Count) of @Result.Rows.Count rows@(Result.Columns.Count > MaxColumns ? $" and {MaxColumns} of {Result.Columns.Count} columns" : "").
+        </p>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public QueryResult Result { get; set; } = default!;
+
+    [Parameter] public int MaxRows { get; set; } = 500;
+
+    [Parameter] public int MaxColumns { get; set; } = 50;
+}

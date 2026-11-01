@@ -1,0 +1,52 @@
+@* Every page starts with this: title, environment picker and the help flyout (principle 5). *@
+<header class="od-page-header">
+    <div class="od-page-title">
+        <h1>@Title</h1>
+        @if (Description is not null)
+        {
+            <p class="od-muted">@Description</p>
+        }
+    </div>
+    <div class="od-page-actions">
+        @if (ShowEnvironments)
+        {
+            <EnvironmentPicker />
+        }
+        @Actions
+        <FluentButton Appearance="Appearance.Lightweight" IconStart="@(new Icons.Regular.Size16.QuestionCircle())"
+                      OnClick="() => _helpOpen = true">Help</FluentButton>
+    </div>
+</header>
+
+<Flyout @bind-Open="_helpOpen" Title="@($"About: {Title}")">
+    <section>
+        <h3>What this shows</h3>
+        @WhatItShows
+    </section>
+    <section>
+        <h3>How it's worked out</h3>
+        @HowItWorks
+    </section>
+    <section>
+        <h3>See it yourself</h3>
+        @SeeItYourself
+    </section>
+</Flyout>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+
+    [Parameter] public string? Description { get; set; }
+
+    [Parameter] public bool ShowEnvironments { get; set; }
+
+    [Parameter] public RenderFragment? Actions { get; set; }
+
+    [Parameter, EditorRequired] public RenderFragment WhatItShows { get; set; } = default!;
+
+    [Parameter, EditorRequired] public RenderFragment HowItWorks { get; set; } = default!;
+
+    [Parameter, EditorRequired] public RenderFragment SeeItYourself { get; set; } = default!;
+
+    private bool _helpOpen;
+}

@@ -1,0 +1,346 @@
+@page "/settings"
+@using System.Text.Json
+@using OpsDashboard.Core.Storage
+@using Microsoft.JSInterop
+@inject SettingsService Settings
+@inject IEnumerable<ISignInProvider> SignIns
+@inject IEnumerable<IScopeDiscovery> Discoveries
+@inject ExplanationEngine Explanations
+@inject IJSRuntime JS
+@inject IDesktopHost Host
+
+<PageHeader Title="Settings" Description="Environments, cloud sign-in and window behaviour. Plugins have their own page. Everything here is stored on this machine only.">
+    <WhatItShows>
+        <p>Your cloud sign-ins, the environments you watch and the cloud scopes each covers, which plugins are on,
+            and export/import of these settings.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>The app signs in with the logins you already have (for Azure: <code>az login</code>). It asks only for
+            read access and never stores keys or secrets. Settings live in a local SQLite file
+            (<code>@LocalDatabase.DefaultPath()</code>) and contain nothing secret, so exports are safe to share.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <CommandBlock Command="az account show" />
+        <CommandBlock Command="az account list --all -o table" />
+    </SeeItYourself>
+</PageHeader>
+
+<section>
+    <h2>Cloud sign-in</h2>
+    @if (!SignIns.Any())
+    {
+        <p class="od-muted">No cloud plugins are enabled.</p>
+    }
+    @foreach (var signIn in SignIns)
+    {
+        var status = _signIn.GetValueOrDefault(signIn.Provider);
+        <div class="od-card">
+            <strong>@signIn.DisplayName</strong>
+            @if (status is null)
+            {
+                <span class="od-muted">Checking…</span>
+            }
+            else if (status.IsSignedIn)
+            {
+                <span class="od-good">Signed in</span>
+                <span>as @(status.Account ?? "unknown")@(status.Tenant is null ? "" : $" (tenant {status.Tenant})")</span>
+                <span class="od-muted od-small">via @status.Method</span>
+            }
+            else
+            {
+                <span class="od-bad">Not signed in</span>
+                <WhyPanel Explanation="status.Problem" Open="true" />
+            }
+            <FluentButton Appearance="Appearance.Lightweight" OnClick="() => CheckSignInAsync(signIn)">Check again</FluentButton>
+        </div>
+    }
+</section>
+
+<section>
+    <h2>Environments</h2>
+    <p class="od-muted">An environment (dev, test, prod…) is a set of cloud scopes. Pages let you pick one or several.</p>
+
+    @foreach (var env in _draft.Environments)
+    {
+        var add = AddState(env.Id);
+        <div class="od-card od-env">
+            <div class="od-env-head">
+                <FluentTextField @bind-Value="env.Name" Placeholder="Name, e.g. prod" aria-label="Environment name" />
+                <FluentButton Appearance="Appearance.Lightweight" IconStart="@(new Icons.Regular.Size16.Delete())"
+                              OnClick="() => _draft.Environments.Remove(env)">Remove environment</FluentButton>
+            </div>
+
+            @if (env.Scopes.Count == 0)
+            {
+                <p class="od-muted">No scopes yet.</p>
+            }
+            else
+            {
+                <ul class="od-scopes">
+                    @foreach (var scope in env.Scopes)
+                    {
+                        <li>
+                            <ProviderTag Provider="@scope.Provider" />
+                            <span class="od-muted">@scope.Kind</span>
+                            <span>@scope.Label</span>
+                            <FluentButton Appearance="Appearance.Stealth" Title="Remove scope"
+                                          IconStart="@(new Icons.Regular.Size16.Dismiss())" OnClick="() => env.Scopes.Remove(scope)" />
+                        </li>
+                    }
+                </ul>
+            }
+
+            <div class="od-add-scope">
+                <select class="od-select" aria-label="Provider" value="@add.Provider" @onchange="e => ProviderChanged(add, e)">
+                    @foreach (var discovery in Discoveries)
+                    {
+                        <option value="@discovery.Provider">@discovery.Provider</option>
+                    }
+                </select>
+                <FluentButton OnClick="() => LoadScopesAsync(add, null)" Loading="add.Loading">Load subscriptions / accounts</FluentButton>
+
+                @if (add.TopScopes.Count > 0)
+                {
+                    <select class="od-select" aria-label="Scope" value="@add.TopId" @onchange="e => TopChanged(add, e)">
+                        <option value="">Pick one…</option>
+                        @foreach (var scope in add.TopScopes)
+                        {
+                            <option value="@scope.Id">@scope.Label</option>
+                        }
+                    </select>
+                }
+                @if (add.Top is not null)
+                {
+                    <FluentButton OnClick="() => LoadScopesAsync(add, add.Top)" Loading="add.Loading">Load groups</FluentButton>
+                    @if (add.ChildScopes.Count > 0)
+                    {
+                        <select class="od-select" aria-label="Group" value="@add.ChildId" @onchange="e => add.ChildId = e.Value?.ToString()">
+                            <option value="">All of it</option>
+                            @foreach (var scope in add.ChildScopes)
+                            {
+                                <option value="@scope.Id">@scope.Label</option>
+                            }
+                        </select>
+                    }
+                    <FluentButton Appearance="Appearance.Accent" OnClick="() => AddScope(env, add)">Add</FluentButton>
+                }
+            </div>
+            @if (add.Problem is not null)
+            {
+                <WhyPanel Explanation="add.Problem" Open="true" />
+            }
+        </div>
+    }
+
+    <div class="od-actions">
+        <FluentButton IconStart="@(new Icons.Regular.Size16.Add())" OnClick="AddEnvironment">Add environment</FluentButton>
+    </div>
+</section>
+
+@if (Host.SupportsTray)
+{
+    <section>
+        <h2>Window and tray</h2>
+        <p class="od-muted">While hidden in the tray the app keeps running its background checks. Double-click the tray icon to bring it back.</p>
+        <div class="od-stack">
+            <FluentCheckbox @bind-Value="_draft.Desktop.MinimizeToTray" Label="Minimizing hides the window to the tray" />
+            <FluentCheckbox @bind-Value="_draft.Desktop.CloseToTray" Label="Closing the window keeps the app running in the tray (exit from the tray menu)" />
+            <FluentCheckbox @bind-Value="_draft.Desktop.NotifyNewProblems" Label="Show a notification when a new Error or Critical finding opens" />
+        </div>
+    </section>
+}
+
+<div class="od-savebar">
+    @if (_errors.Count > 0)
+    {
+        <FluentMessageBar Intent="MessageIntent.Error" AllowDismiss="false" Title="Can't save yet">
+            @string.Join(" ", _errors)
+        </FluentMessageBar>
+    }
+    <FluentButton Appearance="Appearance.Accent" Disabled="!IsDirty" OnClick="Save">Save changes</FluentButton>
+    <FluentButton Disabled="!IsDirty" OnClick="Discard">Discard</FluentButton>
+    @if (_saved)
+    {
+        <span class="od-good">Saved.</span>
+    }
+</div>
+
+<section>
+    <h2>Export and import</h2>
+    <p class="od-muted">Settings contain no secrets. Paste an export here to import it (this replaces your current settings).</p>
+    <div class="od-columns">
+        <div>
+            <div class="od-label">Current settings</div>
+            <textarea class="od-json" readonly rows="12">@_export</textarea>
+            <FluentButton OnClick="CopyExportAsync">@(_copied ? "Copied" : "Copy")</FluentButton>
+        </div>
+        <div>
+            <div class="od-label">Import</div>
+            <textarea class="od-json" rows="12" @bind="_import" placeholder="Paste exported settings JSON"></textarea>
+            <FluentButton OnClick="Import" Disabled="string.IsNullOrWhiteSpace(_import)">Import</FluentButton>
+            @foreach (var error in _importErrors)
+            {
+                <div class="od-bad">@error</div>
+            }
+        </div>
+    </div>
+</section>
+
+@code {
+    private sealed class AddScopeState
+    {
+        public string Provider { get; set; } = "";
+        public bool Loading { get; set; }
+        public IReadOnlyList<CloudScope> TopScopes { get; set; } = [];
+        public string? TopId { get; set; }
+        public CloudScope? Top => TopScopes.FirstOrDefault(s => s.Id == TopId);
+        public IReadOnlyList<CloudScope> ChildScopes { get; set; } = [];
+        public string? ChildId { get; set; }
+        public Explanation? Problem { get; set; }
+    }
+
+    private AppSettings _draft = default!;
+    private string _savedJson = "";
+    private readonly Dictionary<Guid, AddScopeState> _adding = [];
+    private readonly Dictionary<string, SignInStatus> _signIn = new(StringComparer.OrdinalIgnoreCase);
+    private List<string> _errors = [];
+    private bool _saved;
+    private string _export = "";
+    private string? _import;
+    private IReadOnlyList<string> _importErrors = [];
+    private bool _copied;
+
+    /// <summary>
+    /// Only the parts this page edits are compared and saved, so changes made elsewhere meanwhile (theme,
+    /// environment picker, refresh intervals) aren't undone by saving here.
+    /// </summary>
+    private static string Edited(AppSettings s) =>
+        System.Text.Json.JsonSerializer.Serialize(new { s.Environments, s.Desktop }, LocalDatabase.Json);
+
+    private bool IsDirty => Edited(_draft) != _savedJson;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Discard();
+        await Task.WhenAll(SignIns.Select(CheckSignInAsync));
+    }
+
+    private void Discard()
+    {
+        _draft = Settings.Snapshot();
+        _savedJson = Edited(_draft);
+        _export = SettingsTransfer.Export(_draft);
+        _adding.Clear();
+        _errors = [];
+    }
+
+    private async Task CheckSignInAsync(ISignInProvider signIn)
+    {
+        _signIn.Remove(signIn.Provider);
+        StateHasChanged();
+        _signIn[signIn.Provider] = await signIn.GetStatusAsync(CancellationToken.None);
+        StateHasChanged();
+    }
+
+    private AddScopeState AddState(Guid envId)
+    {
+        if (!_adding.TryGetValue(envId, out var state))
+            _adding[envId] = state = new AddScopeState { Provider = Discoveries.FirstOrDefault()?.Provider ?? "" };
+        return state;
+    }
+
+    private void ProviderChanged(AddScopeState add, ChangeEventArgs e)
+    {
+        add.Provider = e.Value?.ToString() ?? "";
+        add.TopScopes = [];
+        add.TopId = null;
+        add.ChildScopes = [];
+        add.ChildId = null;
+    }
+
+    private void TopChanged(AddScopeState add, ChangeEventArgs e)
+    {
+        add.TopId = e.Value?.ToString();
+        add.ChildScopes = [];
+        add.ChildId = null;
+    }
+
+    private async Task LoadScopesAsync(AddScopeState add, CloudScope? parent)
+    {
+        var discovery = Discoveries.FirstOrDefault(d => d.Provider == add.Provider);
+        if (discovery is null)
+            return;
+
+        add.Loading = true;
+        add.Problem = null;
+        try
+        {
+            var scopes = await discovery.ListScopesAsync(parent, CancellationToken.None);
+            if (parent is null)
+                add.TopScopes = scopes;
+            else
+                add.ChildScopes = scopes;
+        }
+        catch (Exception ex)
+        {
+            add.Problem = Explanations.Explain(ex, parent is null ? "Listing subscriptions" : "Listing resource groups", add.Provider, parent?.Id);
+        }
+        finally
+        {
+            add.Loading = false;
+        }
+    }
+
+    private void AddScope(EnvironmentDefinition env, AddScopeState add)
+    {
+        var scope = add.ChildScopes.FirstOrDefault(s => s.Id == add.ChildId) ?? add.Top;
+        if (scope is not null && !env.Scopes.Any(s => s.SameAs(scope)))
+            env.Scopes.Add(scope);
+        add.ChildId = null;
+    }
+
+    private void AddEnvironment() =>
+        _draft.Environments.Add(new EnvironmentDefinition { Name = _draft.Environments.Count == 0 ? "prod" : "" });
+
+    private void Save()
+    {
+        var check = SettingsTransfer.Import(SettingsTransfer.Export(_draft));
+        _errors = check.Errors.ToList();
+        if (!check.Succeeded)
+            return;
+
+        Settings.Update(s =>
+        {
+            s.Environments = _draft.Environments;
+            s.Desktop = _draft.Desktop;
+        });
+        Discard();
+        _saved = true;
+    }
+
+    private void Import()
+    {
+        var result = SettingsTransfer.Import(_import ?? "");
+        _importErrors = result.Errors;
+        if (!result.Succeeded)
+            return;
+
+        Settings.Save(result.Settings!);
+        _import = null;
+        Discard();
+        _saved = true;
+    }
+
+    private async Task CopyExportAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", _export);
+            _copied = true;
+        }
+        catch (JSException)
+        {
+            _copied = false;
+        }
+    }
+}

@@ -1,0 +1,20 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OpsDashboard.Core/OpsDashboard.Core.csproj" />
+    <Project Path="src/OpsDashboard.Photino/OpsDashboard.Photino.csproj" />
+    <Project Path="src/OpsDashboard.Shell/OpsDashboard.Shell.csproj" />
+    <Project Path="src/OpsDashboard.Ui/OpsDashboard.Ui.csproj" />
+    <Project Path="src/OpsDashboard.Windows/OpsDashboard.Windows.csproj" />
+  </Folder>
+  <Folder Name="/src/Plugins/">
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Azure/OpsDashboard.Plugins.Azure.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Inventory/OpsDashboard.Plugins.Inventory.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Kubernetes/OpsDashboard.Plugins.Kubernetes.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Queries/OpsDashboard.Plugins.Queries.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OpsDashboard.Core.Tests/OpsDashboard.Core.Tests.csproj" />
+    <Project Path="tests/OpsDashboard.Plugins.Azure.Tests/OpsDashboard.Plugins.Azure.Tests.csproj" />
+    <Project Path="tests/OpsDashboard.Plugins.Kubernetes.Tests/OpsDashboard.Plugins.Kubernetes.Tests.csproj" />
+  </Folder>
+</Solution>

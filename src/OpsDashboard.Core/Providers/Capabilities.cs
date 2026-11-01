@@ -1,0 +1,61 @@
+using OpsDashboard.Core.Model;
+
+namespace OpsDashboard.Core.Providers;
+
+/// <summary>Well-known provider keys. Plugins may add others; the core never switches on these.</summary>
+public static class ProviderNames
+{
+    public const string Azure = "azure";
+    public const string Aws = "aws";
+    public const string Gcp = "gcp";
+}
+
+/// <summary>A capability result plus anything that couldn't be checked.</summary>
+public sealed record ProviderResult<T>(T Value, IReadOnlyList<BlindSpot> BlindSpots)
+{
+    public bool Truncated { get; init; }
+}
+
+public sealed record SignInStatus(bool IsSignedIn, string Method, string? Account = null, string? Tenant = null)
+{
+    public Explanation? Problem { get; init; }
+}
+
+/// <summary>Uses the engineer's existing cloud login (CLI / SSO / ADC). Never stores credentials.</summary>
+public interface ISignInProvider
+{
+    string Provider { get; }
+
+    string DisplayName { get; }
+
+    Task<SignInStatus> GetStatusAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>Lists the scopes the signed-in identity can see, for setting up environments and checking access.</summary>
+public interface IScopeDiscovery
+{
+    string Provider { get; }
+
+    /// <summary>Top-level scopes when <paramref name="parent"/> is null, otherwise the parent's children.</summary>
+    Task<IReadOnlyList<CloudScope>> ListScopesAsync(CloudScope? parent, CancellationToken cancellationToken);
+
+    CloudScope? GetParent(CloudScope scope);
+
+    /// <summary>The CLI command that shows this scope, for "see it yourself".</summary>
+    string ShowScopeCommand(CloudScope scope);
+}
+
+public sealed record ResourceQuery(string? Text = null, string? Type = null, int MaxResults = 1000);
+
+public interface IResourceInventoryProvider
+{
+    string Provider { get; }
+
+    /// <summary>Shown next to each record, e.g. "Azure Resource Graph".</summary>
+    string SourceName { get; }
+
+    Task<ProviderResult<IReadOnlyList<CloudResource>>> ListResourcesAsync(
+        IReadOnlyList<CloudScope> scopes, ResourceQuery query, CancellationToken cancellationToken);
+
+    string DescribeCommand(IReadOnlyList<CloudScope> scopes, ResourceQuery query);
+}

@@ -1,0 +1,19 @@
+@if (Items.Count > 0)
+{
+    <section class="od-blind-spots">
+        <h3>Blind spots: couldn't check</h3>
+        <ul>
+            @foreach (var spot in Items)
+            {
+                <li>
+                    <span><strong>@spot.What</strong> <span class="od-muted">(@spot.Source)</span>: @spot.Reason</span>
+                    <WhyPanel Explanation="spot.Explanation" />
+                </li>
+            }
+        </ul>
+    </section>
+}
+
+@code {
+    [Parameter] public IReadOnlyList<BlindSpot> Items { get; set; } = [];
+}

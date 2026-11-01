@@ -1,0 +1,27 @@
+@inject IJSRuntime JS
+
+<div class="od-command">
+    <code>@Command</code>
+    <FluentButton Appearance="Appearance.Stealth" Title="Copy to clipboard" OnClick="CopyAsync"
+                  IconStart="@(new Icons.Regular.Size16.Copy())">@(_copied ? "Copied" : "Copy")</FluentButton>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Command { get; set; } = "";
+
+    private bool _copied;
+
+    private async Task CopyAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", Command);
+            _copied = true;
+        }
+        catch (JSException)
+        {
+            // Clipboard blocked: the text is still selectable.
+            _copied = false;
+        }
+    }
+}

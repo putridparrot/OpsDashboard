@@ -1,0 +1,55 @@
+using Microsoft.Extensions.DependencyInjection;
+using OpsDashboard.Core.Explanations;
+using OpsDashboard.Core.Findings;
+using OpsDashboard.Core.Health;
+using OpsDashboard.Core.Monitoring;
+using OpsDashboard.Core.Pages;
+using OpsDashboard.Core.Plugins;
+using OpsDashboard.Core.Providers;
+using OpsDashboard.Core.Queries;
+using OpsDashboard.Core.Settings;
+using OpsDashboard.Core.Storage;
+
+namespace OpsDashboard.Core;
+
+public static class CoreServices
+{
+    /// <summary>Registers the core, then lets each enabled plugin add its services.</summary>
+    public static IServiceCollection AddOpsDashboardCore(this IServiceCollection services, LocalDatabase database, PluginCatalog plugins)
+    {
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(database);
+        services.AddSingleton(plugins);
+        services.AddSingleton<SettingsStore>();
+        services.AddSingleton<FindingStore>();
+        services.AddSingleton<CheckRunStore>();
+        services.AddSingleton<SettingsService>();
+        services.AddSingleton<FindingService>();
+        services.AddSingleton<PageCache>();
+        services.AddSingleton<ExplanationEngine>();
+        services.AddSingleton<ResourceInventoryService>();
+        services.AddSingleton<MonitorScheduler>();
+        services.AddSingleton<ServiceHealthService>();
+        services.AddSingleton<QueryService>();
+
+        var registrations = new Dictionary<string, IReadOnlyList<Type>>(StringComparer.OrdinalIgnoreCase);
+        var before = services.Count;
+        foreach (var rule in CommonRules.All)
+            services.AddSingleton<IExplanationRule>(rule);
+        services.AddSingleton<IMonitorTask, SignInCheck>();
+        services.AddSingleton<IMonitorTask, ScopeAccessCheck>();
+        services.AddSingleton<IMonitorTask, ProviderHealthCheck>();
+        services.AddSingleton<IMonitorTask, PinnedQueriesCheck>();
+        registrations[PluginRegistry.CoreId] = services.Skip(before).Select(d => d.ServiceType).ToList();
+
+        foreach (var plugin in plugins.Enabled)
+        {
+            before = services.Count;
+            plugin.ConfigureServices(services);
+            registrations[plugin.Id] = services.Skip(before).Select(d => d.ServiceType).ToList();
+        }
+
+        services.AddSingleton(new PluginRegistry(registrations));
+        return services;
+    }
+}

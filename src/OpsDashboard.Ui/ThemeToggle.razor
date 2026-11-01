@@ -1,0 +1,34 @@
+@* One button that cycles the theme: System → Light → Dark. *@
+@implements IDisposable
+@inject SettingsService Settings
+
+<FluentButton Appearance="Appearance.Lightweight" IconStart="@Icon" OnClick="Next"
+              Title="@($"Theme: {Current} (click for {Following})")" aria-label="@($"Theme: {Current}. Switch to {Following}")">
+    @Current
+</FluentButton>
+
+@code {
+    private ThemeChoice Current => Settings.Current.Theme;
+
+    private ThemeChoice Following => Current switch
+    {
+        ThemeChoice.System => ThemeChoice.Light,
+        ThemeChoice.Light => ThemeChoice.Dark,
+        _ => ThemeChoice.System,
+    };
+
+    private Icon Icon => Current switch
+    {
+        ThemeChoice.Light => new Icons.Regular.Size16.WeatherSunny(),
+        ThemeChoice.Dark => new Icons.Regular.Size16.WeatherMoon(),
+        _ => new Icons.Regular.Size16.Desktop(),
+    };
+
+    protected override void OnInitialized() => Settings.Changed += OnChanged;
+
+    private void Next() => Settings.Update(s => s.Theme = Following);
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Settings.Changed -= OnChanged;
+}
