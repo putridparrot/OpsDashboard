@@ -45,31 +45,35 @@ else
         <nav class="od-query-list" aria-label="Saved queries">
             <div class="od-actions">
                 <FluentButton IconStart="@(new Icons.Regular.Size16.Add())" OnClick="New">New query</FluentButton>
-                <FluentButton Appearance="Appearance.Lightweight" OnClick="AddExamples">Add examples</FluentButton>
+                <FluentButton Appearance="Appearance.Lightweight" OnClick="() => _examplesOpen = true">Examples…</FluentButton>
             </div>
             @if (Queries.Saved.Count == 0)
             {
-                <p class="od-muted od-small">No saved queries yet.</p>
+                <p class="od-muted od-small">No saved queries yet. Start from the examples, or write your own.</p>
             }
-            <ul>
-                @foreach (var saved in Queries.Saved.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
-                {
-                    var alert = Queries.Latest(saved.Id)?.Alert;
-                    <li>
-                        <a class="@(saved.Id == _draft?.Id ? "on" : "")" href="queries?id=@saved.Id">
-                            <span>@(string.IsNullOrWhiteSpace(saved.Name) ? "(untitled)" : saved.Name)</span>
-                            @if (alert is { } severity)
-                            {
-                                <SeverityBadge Severity="severity" />
-                            }
-                            else if (saved.Pinned)
-                            {
-                                <span class="od-tag">pinned</span>
-                            }
-                        </a>
-                    </li>
-                }
-            </ul>
+            @foreach (var group in Queries.Saved.GroupBy(x => string.IsNullOrWhiteSpace(x.Category) ? "Other" : x.Category).OrderBy(g => g.Key == "Other").ThenBy(g => g.Key))
+            {
+                <div class="od-label">@group.Key</div>
+                <ul>
+                    @foreach (var saved in group.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+                    {
+                        var alert = Queries.Latest(saved.Id)?.Alert;
+                        <li>
+                            <a class="@(saved.Id == _draft?.Id ? "on" : "")" href="queries?id=@saved.Id" title="@saved.Description">
+                                <span>@(string.IsNullOrWhiteSpace(saved.Name) ? "(untitled)" : saved.Name)</span>
+                                @if (alert is { } severity)
+                                {
+                                    <SeverityBadge Severity="severity" />
+                                }
+                                else if (saved.Pinned)
+                                {
+                                    <span class="od-tag">pinned</span>
+                                }
+                            </a>
+                        </li>
+                    }
+                </ul>
+            }
         </nav>
 
         @if (_draft is { } q)
@@ -77,6 +81,16 @@ else
             <section class="od-query-editor">
                 <div class="od-form">
                     <label>Name <FluentTextField @bind-Value="q.Name" Placeholder="e.g. VMs not running" /></label>
+                    <label>
+                        Category
+                        <input class="od-select" list="od-query-categories" @bind="q.Category" placeholder="e.g. Security" />
+                        <datalist id="od-query-categories">
+                            @foreach (var category in Queries.Saved.Select(x => x.Category).Concat(Examples.All.Select(x => x.Category)).Where(c => c.Length > 0).Distinct().Order())
+                            {
+                                <option value="@category"></option>
+                            }
+                        </datalist>
+                    </label>
                     <label>
                         Language
                         <select class="od-select" value="@($"{q.Provider}|{q.Kind}")" @onchange="KindChanged">
@@ -131,8 +145,10 @@ else
                     }
                 </div>
 
-                <textarea class="od-query-text" rows="10" spellcheck="false" aria-label="Query text" @bind="q.Text" @bind:event="oninput"
-                          @onkeydown="KeyDownAsync" placeholder="@Kind?.Example"></textarea>
+                <textarea class="od-query-description" rows="2" aria-label="Description" @bind="q.Description"
+                          placeholder="What it finds, what target it needs, how to read the results"></textarea>
+
+                <CodeEditor @bind-Value="q.Text" Language="kql" Label="Query text" Placeholder="@Kind?.Example" OnRun="RunAsync" />
 
                 <div class="od-form">
                     <FluentCheckbox @bind-Value="q.Pinned" Label="Pin to the Overview" />
@@ -203,12 +219,53 @@ else
     </div>
 }
 
+<Flyout @bind-Open="_examplesOpen" Title="Example queries">
+    <p class="od-muted">Starting points to copy into your library and adapt. Each says what it finds and what target it needs: Resource Graph ones run on your environment's subscriptions; Application Insights ones need an Application Insights resource as the target; Log Analytics ones need the named logs sent to the workspace you pick.</p>
+    @foreach (var group in Examples.For(Queries.Kinds).GroupBy(x => x.Category))
+    {
+        <section>
+            <div class="od-example-head">
+                <h3>@group.Key</h3>
+                @if (group.Any(e => !HasExample(e)))
+                {
+                    <FluentButton Appearance="Appearance.Lightweight" OnClick="() => AddCategory(group)">Add all</FluentButton>
+                }
+            </div>
+            <ul class="od-examples">
+                @foreach (var example in group)
+                {
+                    <li>
+                        <div>
+                            <strong>@example.Name</strong>
+                            <span class="od-tag">@(example.Kind == "resource-graph" ? "Resource Graph" : "Log Analytics / App Insights")</span>
+                            @if (example.AlertWhenRowsAbove is not null)
+                            {
+                                <span class="od-tag">alert ready</span>
+                            }
+                        </div>
+                        <div class="od-small od-muted">@example.Description</div>
+                        @if (HasExample(example))
+                        {
+                            <span class="od-small od-good">In your library</span>
+                        }
+                        else
+                        {
+                            <FluentButton Appearance="Appearance.Lightweight" OnClick="() => AddExample(example, open: true)">Add and open</FluentButton>
+                        }
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+</Flyout>
+
 @code {
     private static readonly (int Hours, string Label)[] TimeRanges =
         [(1, "Last hour"), (4, "Last 4 hours"), (24, "Last 24 hours"), (72, "Last 3 days"), (168, "Last 7 days"), (720, "Last 30 days")];
 
     [SupplyParameterFromQuery(Name = "id")] public Guid? Id { get; set; }
 
+    private bool _examplesOpen;
     private SavedQuery? _draft;
     private string _savedJson = "";
     private IReadOnlyList<QueryTarget> _targets = [];
@@ -221,7 +278,21 @@ else
 
     private bool IsDirty => _draft is not null && Json(_draft) != _savedJson;
 
-    protected override void OnInitialized() => Queries.Ran += OnRan;
+    protected override void OnInitialized()
+    {
+        Queries.Ran += OnRan;
+
+        // Examples added before categories existed: give them their category and description.
+        foreach (var saved in Queries.Saved.Where(q => q.Category.Length == 0).ToList())
+        {
+            if (Examples.All.FirstOrDefault(e => e.Name == saved.Name) is not { } example)
+                continue;
+            var copy = Clone(saved);
+            copy.Category = example.Category;
+            copy.Description = copy.Description.Length == 0 ? example.Description : copy.Description;
+            Queries.Save(copy);
+        }
+    }
 
     protected override void OnParametersSet()
     {
@@ -304,11 +375,6 @@ else
         }
     }
 
-    private async Task KeyDownAsync(KeyboardEventArgs e)
-    {
-        if (e is { Key: "Enter", CtrlKey: true })
-            await RunAsync();
-    }
 
     private void Save()
     {
@@ -340,10 +406,25 @@ else
         Nav.NavigateTo("queries");
     }
 
-    private void AddExamples()
+    private bool HasExample(SavedQuery example) => Queries.Saved.Any(q => q.Name == example.Name);
+
+    private void AddExample(SavedQuery example, bool open)
     {
-        foreach (var example in Examples.For(Queries.Kinds).Where(x => Queries.Saved.All(q => q.Name != x.Name)))
-            Queries.Save(example);
+        if (HasExample(example))
+            return;
+        var copy = Examples.Copy(example);
+        Queries.Save(copy);
+        if (open)
+        {
+            _examplesOpen = false;
+            Nav.NavigateTo($"queries?id={copy.Id}");
+        }
+    }
+
+    private void AddCategory(IEnumerable<SavedQuery> examples)
+    {
+        foreach (var example in examples)
+            AddExample(example, open: false);
     }
 
     private void OnRan(Guid id) => InvokeAsync(StateHasChanged);

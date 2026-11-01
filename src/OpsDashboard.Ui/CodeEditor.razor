@@ -1,0 +1,77 @@
+@* A small code editor: line numbers, syntax highlighting (KQL), Tab / Shift+Tab indent, Enter keeps indentation,
+   Ctrl+Enter raises OnRun. Works offline: no external editor library. *@
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<div class="od-code" data-language="@Language" @ref="_root" style="--od-code-lines: @Rows">
+    <div class="od-code-gutter" aria-hidden="true"></div>
+    <div class="od-code-body">
+        <pre class="od-code-highlight" aria-hidden="true"><code></code></pre>
+        <textarea class="od-code-input" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"
+                  aria-label="@Label" placeholder="@Placeholder" value="@Value" @oninput="OnInputAsync" @onkeydown="OnKeyDownAsync"></textarea>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string Value { get; set; } = "";
+
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+
+    /// <summary>"kql" highlights KQL; anything else shows plain text.</summary>
+    [Parameter] public string Language { get; set; } = "kql";
+
+    [Parameter] public string Label { get; set; } = "Code";
+
+    [Parameter] public string? Placeholder { get; set; }
+
+    /// <summary>Visible lines before it scrolls.</summary>
+    [Parameter] public int Rows { get; set; } = 14;
+
+    [Parameter] public EventCallback OnRun { get; set; }
+
+    private ElementReference _root;
+    private IJSObjectReference? _module;
+    private string _painted = "";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./_content/OpsDashboard.Ui/codeEditor.js");
+            await _module.InvokeVoidAsync("attach", _root);
+            _painted = Value;
+        }
+        else if (_module is not null && Value != _painted)
+        {
+            // The value was changed from outside (another query opened): repaint.
+            await _module.InvokeVoidAsync("refresh", _root);
+            _painted = Value;
+        }
+    }
+
+    private async Task OnInputAsync(ChangeEventArgs e)
+    {
+        Value = e.Value?.ToString() ?? "";
+        _painted = Value;
+        await ValueChanged.InvokeAsync(Value);
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e is { Key: "Enter", CtrlKey: true })
+            await OnRun.InvokeAsync();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_module is null)
+            return;
+        try
+        {
+            await _module.DisposeAsync();
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+}

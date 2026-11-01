@@ -186,8 +186,9 @@ At each phase: unit tests for rules, a short README section, and help text on ev
 > Edit this section before handing the document to Claude. It overrides everything above.
 
 - Clouds I use, in priority order: Azure (primary, built first), then AWS / GCP.
-- Stack choice: .NET 10 + Blazor, Fluent UI Blazor v4, SQLite for local data. One shared Blazor shell, two hosts:
-  WPF (BlazorWebView) on Windows, with minimize/close to the tray; Photino on macOS and Linux. Not Blazor WASM alone: the browser sandbox can't use the Azure CLI login, a local SQLite file or
+- Stack choice: .NET 10 + Blazor, Fluent UI Blazor v4, SQLite for local data. One shared Blazor app (OpsDashboard.App), two hosts:
+  OpsDashboard.Desktop.Windows (WPF + BlazorWebView, minimize/close to the tray) and OpsDashboard.Desktop.CrossPlatform
+  (Photino, macOS and Linux). Not Blazor WASM alone: the browser sandbox can't use the Azure CLI login, a local SQLite file or
   the Kubernetes API.
 - Features to drop: …
 - Features to add or do differently: …

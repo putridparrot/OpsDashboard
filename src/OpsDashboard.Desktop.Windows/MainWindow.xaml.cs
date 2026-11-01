@@ -5,7 +5,7 @@ using System.Windows;
 using System.Windows.Interop;
 using OpsDashboard.Core.Settings;
 
-namespace OpsDashboard.Windows;
+namespace OpsDashboard.Desktop.Windows;
 
 public partial class MainWindow : Window
 {

@@ -3,43 +3,371 @@ using OpsDashboard.Core.Queries;
 
 namespace OpsDashboard.Plugins.Queries;
 
-/// <summary>Starter queries, offered for whichever query languages are available.</summary>
+/// <summary>
+/// Starter queries, offered for whichever query languages are available. Application Insights queries use its own
+/// table names (requests, exceptions…), so their target should be an Application Insights resource; Log Analytics
+/// ones need the matching logs sent to the chosen workspace (noted in each description).
+/// </summary>
 internal static class Examples
 {
-    private static readonly SavedQuery[] All =
+    public const string Inventory = "Inventory";
+    public const string Security = "Security posture";
+    public const string Suspicious = "Suspicious calls";
+    public const string Audit = "Who changed what";
+    public const string Exceptions = "Exceptions and failures";
+    public const string Performance = "Performance";
+
+    private const string Graph = "resource-graph";
+    private const string Logs = "log-analytics";
+
+    private static SavedQuery Q(string category, string name, string kind, string description, string text,
+        int hours = 24, int? alertAbove = null, Severity severity = Severity.Warning) => new()
+    {
+        Category = category, Name = name, Provider = "azure", Kind = kind, Description = description, Text = text.Replace("\r", ""),
+        TimeRangeHours = hours, AlertWhenRowsAbove = alertAbove, AlertSeverity = severity,
+    };
+
+    public static IReadOnlyList<SavedQuery> All { get; } =
     [
-        new()
-        {
-            Name = "Resources by type", Provider = "azure", Kind = "resource-graph",
-            Description = "How many of each resource type you have.",
-            Text = "Resources\n| summarize count() by type\n| order by count_ desc",
-        },
-        new()
-        {
-            Name = "VMs not running", Provider = "azure", Kind = "resource-graph",
-            Description = "Virtual machines that are stopped or deallocated.",
-            Text = "Resources\n| where type =~ 'microsoft.compute/virtualmachines'\n| extend state = tostring(properties.extended.instanceView.powerState.code)\n| where state !~ 'PowerState/running'\n| project name, resourceGroup, location, state",
-            AlertWhenRowsAbove = 0, AlertSeverity = Severity.Warning,
-        },
-        new()
-        {
-            Name = "Changes in the last day", Provider = "azure", Kind = "resource-graph",
-            Description = "Resource changes Azure recorded in the last 24 hours.",
-            Text = "resourcechanges\n| extend changeTime = todatetime(properties.changeAttributes.timestamp)\n| where changeTime > ago(1d)\n| project changeTime, changeType = tostring(properties.changeType), resource = tostring(properties.targetResourceId)\n| order by changeTime desc",
-        },
-        new()
-        {
-            Name = "Exceptions by type", Provider = "azure", Kind = "log-analytics",
-            Description = "Application Insights exceptions in the time range (pick an Application Insights resource as the target).",
-            Text = "exceptions\n| summarize count() by type\n| order by count_ desc",
-        },
+        // ---- Inventory (Resource Graph) ---------------------------------------------------------------------------
+        Q(Inventory, "Resources by type", Graph,
+            "How many of each resource type you have.",
+            """
+            Resources
+            | summarize count() by type
+            | order by count_ desc
+            """),
+
+        Q(Inventory, "VMs not running", Graph,
+            "Virtual machines that are stopped or deallocated. Pinned with an alert above 0, it tells you when one stops.",
+            """
+            Resources
+            | where type =~ 'microsoft.compute/virtualmachines'
+            | extend state = tostring(properties.extended.instanceView.powerState.code)
+            | where state !~ 'PowerState/running'
+            | project name, resourceGroup, location, state
+            """, alertAbove: 0),
+
+        Q(Inventory, "Changes in the last day", Graph,
+            "Every resource change Azure recorded in the last 24 hours: what changed and how.",
+            """
+            resourcechanges
+            | extend changeTime = todatetime(properties.changeAttributes.timestamp)
+            | where changeTime > ago(1d)
+            | project changeTime, changeType = tostring(properties.changeType),
+                changedBy = tostring(properties.changeAttributes.changedBy), resource = tostring(properties.targetResourceId)
+            | order by changeTime desc
+            """),
+
+        Q(Inventory, "Public IP addresses", Graph,
+            "Every public IP and what it's attached to: the ways in from the internet.",
+            """
+            Resources
+            | where type =~ 'microsoft.network/publicipaddresses'
+            | project name, resourceGroup, ip = tostring(properties.ipAddress),
+                attachedTo = tostring(split(tostring(properties.ipConfiguration.id), '/providers/')[1])
+            """),
+
+        // ---- Security posture (Resource Graph) ---------------------------------------------------------------------
+        Q(Security, "Defender for Cloud alerts (7 days)", Graph,
+            "Security alerts Microsoft Defender for Cloud raised in the last 7 days (needs Defender plans on the subscription).",
+            """
+            securityresources
+            | where type =~ 'microsoft.security/locations/alerts'
+            | extend p = properties
+            | where todatetime(p.timeGeneratedUtc) > ago(7d)
+            | project generatedAt = todatetime(p.timeGeneratedUtc), severity = tostring(p.severity), alert = tostring(p.alertDisplayName),
+                status = tostring(p.status), entity = tostring(p.compromisedEntity), resourceGroup
+            | order by generatedAt desc
+            """, alertAbove: 0, severity: Severity.Error),
+
+        Q(Security, "High-severity security recommendations", Graph,
+            "Defender for Cloud recommendations of high severity that some of your resources fail, and how many fail each.",
+            """
+            securityresources
+            | where type =~ 'microsoft.security/assessments'
+            | extend p = properties
+            | where tostring(p.status.code) =~ 'Unhealthy' and tostring(p.metadata.severity) =~ 'High'
+            | summarize resources = count() by recommendation = tostring(p.displayName)
+            | order by resources desc
+            """),
+
+        Q(Security, "Admin ports open to the internet", Graph,
+            "Network security group rules that allow inbound traffic from anywhere to SSH, RDP, database or WinRM ports (or all ports).",
+            """
+            Resources
+            | where type =~ 'microsoft.network/networksecuritygroups'
+            | mv-expand rule = properties.securityRules
+            | extend access = tostring(rule.properties.access), direction = tostring(rule.properties.direction),
+                source = tostring(rule.properties.sourceAddressPrefix), port = tostring(rule.properties.destinationPortRange)
+            | where access =~ 'Allow' and direction =~ 'Inbound' and source in ('*', 'Internet', '0.0.0.0/0')
+            | where port in ('*', '22', '3389', '1433', '3306', '5432', '5985', '5986', '6379', '27017')
+            | project nsg = name, resourceGroup, rule = tostring(rule.name), port, source
+            """, alertAbove: 0, severity: Severity.Error),
+
+        Q(Security, "Storage accounts with risky settings", Graph,
+            "Storage accounts that allow anonymous blob access, accept plain HTTP, or allow TLS 1.0/1.1.",
+            """
+            Resources
+            | where type =~ 'microsoft.storage/storageaccounts'
+            | extend anonymousBlobs = tobool(properties.allowBlobPublicAccess), httpsOnly = tobool(properties.supportsHttpsTrafficOnly),
+                minTls = tostring(properties.minimumTlsVersion), publicNetwork = tostring(properties.publicNetworkAccess)
+            | where anonymousBlobs == true or httpsOnly == false or minTls in~ ('TLS1_0', 'TLS1_1')
+            | project name, resourceGroup, anonymousBlobs, httpsOnly, minTls, publicNetwork
+            """, alertAbove: 0),
+
+        Q(Security, "Key vaults open to all networks or without purge protection", Graph,
+            "Key vaults whose firewall allows every network, or that could be purged (deleted for good) by mistake or on purpose.",
+            """
+            Resources
+            | where type =~ 'microsoft.keyvault/vaults'
+            | extend purgeProtection = tobool(properties.enablePurgeProtection), networkDefault = tostring(properties.networkAcls.defaultAction),
+                rbac = tobool(properties.enableRbacAuthorization)
+            | where purgeProtection != true or networkDefault !~ 'Deny'
+            | project name, resourceGroup, purgeProtection, networkDefault, rbac
+            """),
+
+        Q(Security, "SQL servers reachable from public networks", Graph,
+            "Azure SQL servers with public network access on, and their minimum TLS version.",
+            """
+            Resources
+            | where type =~ 'microsoft.sql/servers'
+            | extend publicNetwork = tostring(properties.publicNetworkAccess), minTls = tostring(properties.minimalTlsVersion)
+            | where publicNetwork =~ 'Enabled'
+            | project name, resourceGroup, publicNetwork, minTls
+            """),
+
+        Q(Security, "Web apps that allow plain HTTP", Graph,
+            "App Service apps without HTTPS Only, so traffic (and cookies) can go unencrypted.",
+            """
+            Resources
+            | where type =~ 'microsoft.web/sites'
+            | where tobool(properties.httpsOnly) != true
+            | project name, resourceGroup, kind, defaultHostName = tostring(properties.defaultHostName)
+            """, alertAbove: 0),
+
+        // ---- Suspicious calls (Application Insights / App Service logs) --------------------------------------------
+        Q(Suspicious, "Probing for exploit paths", Logs,
+            "Requests for paths attackers scan for (WordPress, .env, .git, phpMyAdmin, path traversal…), grouped by client. Target: an Application Insights resource. Client IPs are masked to 0.0.0.0 unless IP collection is enabled, but country still shows.",
+            """
+            requests
+            | where url has_any ('wp-admin', 'wp-login', 'xmlrpc.php', '/.env', '/.git', 'phpmyadmin', '/etc/passwd', 'cgi-bin', '/actuator', 'server-status', '../', '..%2f')
+            | summarize hits = count(), paths = make_set(name, 10), firstSeen = min(timestamp), lastSeen = max(timestamp)
+                by client_IP, client_CountryOrRegion
+            | order by hits desc
+            """),
+
+        Q(Suspicious, "Injection attempts in URLs", Logs,
+            "Requests whose (decoded) URL looks like SQL injection, cross-site scripting, Log4Shell or command injection. Target: an Application Insights resource.",
+            """
+            requests
+            | extend decoded = url_decode(url)
+            | where decoded matches regex @"(?i)(union\s+(all\s+)?select|'\s*or\s+'?1'?\s*=\s*'?1|<script|javascript:|sleep\(\d|benchmark\(|\$\{jndi:|;\s*(cat|wget|curl|bash)\s)"
+            | project timestamp, name, resultCode, client_IP, client_CountryOrRegion, decoded
+            | order by timestamp desc
+            """, alertAbove: 0),
+
+        Q(Suspicious, "Many 401/403s from one client (brute force?)", Logs,
+            "Clients getting lots of 'unauthorised' or 'forbidden' answers in 5-minute windows: password guessing, token stuffing or a broken client. Target: an Application Insights resource.",
+            """
+            requests
+            | where resultCode in ('401', '403')
+            | summarize failures = count(), operations = make_set(name, 5) by client_IP, client_CountryOrRegion, bin(timestamp, 5m)
+            | where failures > 20
+            | order by failures desc
+            """, alertAbove: 0),
+
+        Q(Suspicious, "Request floods from one client", Logs,
+            "Clients making more than 300 requests in a minute: scrapers, scanners or a runaway script. Target: an Application Insights resource.",
+            """
+            requests
+            | summarize requests = count(), operations = dcount(name) by client_IP, client_CountryOrRegion, bin(timestamp, 1m)
+            | where requests > 300
+            | order by requests desc
+            """),
+
+        Q(Suspicious, "Scanner and script user agents", Logs,
+            "Calls from security scanners and scripting tools (sqlmap, nikto, nuclei, curl, python-requests…). Target: a Log Analytics workspace receiving App Service HTTP logs (AppServiceHTTPLogs).",
+            """
+            AppServiceHTTPLogs
+            | where UserAgent has_any ('sqlmap', 'nikto', 'nmap', 'masscan', 'zgrab', 'gobuster', 'dirbuster', 'wpscan', 'nuclei', 'python-requests', 'curl/', 'Go-http-client')
+            | summarize hits = count(), paths = make_set(CsUriStem, 10), statuses = make_set(ScStatus, 5) by CIp, UserAgent
+            | order by hits desc
+            """),
+
+        Q(Suspicious, "Unusual HTTP methods", Logs,
+            "Requests using methods most apps never expect (TRACE, PROPFIND, CONNECT…), a common sign of probing. Target: an Application Insights resource.",
+            """
+            requests
+            | extend method = tostring(split(name, ' ')[0])
+            | where method !in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS')
+            | summarize hits = count(), paths = make_set(name, 10) by method, client_IP, client_CountryOrRegion
+            | order by hits desc
+            """),
+
+        // ---- Who changed what (Log Analytics) ----------------------------------------------------------------------
+        Q(Audit, "Role assignment and policy changes", Logs,
+            "Who granted or removed access, or changed policy assignments. Target: a Log Analytics workspace receiving the subscription's Activity log (AzureActivity).",
+            """
+            AzureActivity
+            | where OperationNameValue has_any ('Microsoft.Authorization/roleAssignments/write', 'Microsoft.Authorization/roleAssignments/delete', 'Microsoft.Authorization/policyAssignments/write')
+            | where ActivityStatusValue =~ 'Success'
+            | project TimeGenerated, Caller, CallerIpAddress, OperationNameValue, ResourceGroup, _ResourceId
+            | order by TimeGenerated desc
+            """, hours: 168),
+
+        Q(Audit, "Deletions by caller", Logs,
+            "Who deleted what, and from which IP address. A burst from one caller is worth a look. Target: a Log Analytics workspace receiving AzureActivity.",
+            """
+            AzureActivity
+            | where OperationNameValue endswith '/delete' and ActivityStatusValue =~ 'Success'
+            | summarize deletions = count(), resources = make_set(_ResourceId, 10) by Caller, CallerIpAddress
+            | order by deletions desc
+            """, hours: 168),
+
+        Q(Audit, "Key Vault secret and key use by caller", Logs,
+            "Who read secrets or used keys, how often and from where. Target: a Log Analytics workspace receiving Key Vault diagnostic logs (AzureDiagnostics).",
+            """
+            AzureDiagnostics
+            | where ResourceProvider =~ 'MICROSOFT.KEYVAULT'
+            | where OperationName in~ ('SecretGet', 'SecretList', 'KeyDecrypt', 'KeySign', 'KeyUnwrap')
+            | extend caller = coalesce(tostring(column_ifexists("identity_claim_upn_s", "")), tostring(column_ifexists("identity_claim_appid_g", "")),
+                tostring(column_ifexists("identity_claim_oid_g", "")))
+            | summarize calls = count(), vaults = make_set(Resource, 5) by OperationName, caller, CallerIPAddress
+            | order by calls desc
+            """),
+
+        Q(Audit, "Key Vault access denied", Logs,
+            "Requests Key Vault refused: misconfigured apps, or someone trying what they shouldn't. Target: a Log Analytics workspace receiving Key Vault diagnostic logs.",
+            """
+            AzureDiagnostics
+            | where ResourceProvider =~ 'MICROSOFT.KEYVAULT'
+            | where toint(column_ifexists("httpStatusCode_d", 0.0)) in (401, 403)
+            | extend caller = coalesce(tostring(column_ifexists("identity_claim_upn_s", "")), tostring(column_ifexists("identity_claim_appid_g", "")))
+            | project TimeGenerated, Resource, OperationName, CallerIPAddress, caller, ResultSignature
+            | order by TimeGenerated desc
+            """, alertAbove: 0),
+
+        Q(Audit, "Repeated failed sign-ins", Logs,
+            "Accounts with 5 or more failed Entra ID sign-ins from one IP address. Target: a Log Analytics workspace receiving Entra ID sign-in logs (SigninLogs).",
+            """
+            SigninLogs
+            | where ResultType != '0'
+            | summarize failures = count(), reasons = make_set(ResultDescription, 3), apps = make_set(AppDisplayName, 5)
+                by UserPrincipalName, IPAddress, Location
+            | where failures >= 5
+            | order by failures desc
+            """, alertAbove: 0),
+
+        // ---- Exceptions and failures (Application Insights) --------------------------------------------------------
+        Q(Exceptions, "Exceptions by problem", Logs,
+            "Exceptions grouped the way Application Insights groups them (problemId), per service, with how many users hit each and when it last happened.",
+            """
+            exceptions
+            | summarize count = count(), users = dcount(user_Id), lastSeen = max(timestamp), sampleOperation = take_any(operation_Id)
+                by problemId, type, cloud_RoleName
+            | order by count desc
+            """),
+
+        Q(Exceptions, "New exceptions (not seen in the 6 days before)", Logs,
+            "Problems that appeared in the last 24 hours and weren't seen in the 6 days before: usually the result of a recent change. Uses the 7-day time range.",
+            """
+            let recent = exceptions
+                | where timestamp > ago(1d)
+                | summarize count = count(), firstSeen = min(timestamp), sampleOperation = take_any(operation_Id) by problemId, type, outerMessage;
+            let before = exceptions
+                | where timestamp <= ago(1d)
+                | distinct problemId;
+            recent
+            | join kind=leftanti before on problemId
+            | order by count desc
+            """, hours: 168, alertAbove: 0),
+
+        Q(Exceptions, "Exceptions by release version", Logs,
+            "Which exceptions each version of your app throws: spot regressions after a deployment.",
+            """
+            exceptions
+            | summarize count = count() by application_Version, type, cloud_RoleName
+            | order by application_Version desc, count desc
+            """, hours: 168),
+
+        Q(Exceptions, "Exception messages and where they're thrown", Logs,
+            "The outer and innermost messages and the method that threw, with a sample operation id to trace.",
+            """
+            exceptions
+            | summarize count = count(), lastSeen = max(timestamp), sampleOperation = take_any(operation_Id)
+                by problemId, outerMessage, innermostMessage, method
+            | order by count desc
+            """),
+
+        Q(Exceptions, "Failed requests and the exceptions behind them", Logs,
+            "Failing operations with their status codes and the exception types thrown while handling them.",
+            """
+            requests
+            | where success == false
+            | join kind=leftouter (exceptions | project operation_Id, exceptionType = type, outerMessage) on operation_Id
+            | summarize failures = count(), exceptionTypes = make_set(exceptionType, 5), sampleMessage = take_any(outerMessage)
+                by name, resultCode, cloud_RoleName
+            | order by failures desc
+            """),
+
+        Q(Exceptions, "Failing dependencies", Logs,
+            "Calls your app makes (HTTP, SQL, storage, queues…) that fail: often the real cause behind your own errors.",
+            """
+            dependencies
+            | where success == false
+            | summarize failures = count(), resultCodes = make_set(resultCode, 5), avgMs = round(avg(duration), 0)
+                by type, target, name, cloud_RoleName
+            | order by failures desc
+            """),
+
+        Q(Exceptions, "Trace one operation end to end", Logs,
+            "Everything recorded for one operation, in order: request, dependencies, exceptions and log lines. Paste an operation id (from 'sampleOperation' in the queries above) into the first line.",
+            """
+            let opId = 'paste-an-operation_Id-here';
+            union isfuzzy=true requests, dependencies, exceptions, traces
+            | where operation_Id == opId
+            | project timestamp, itemType, cloud_RoleName, name, type, resultCode, success, duration, message, outerMessage
+            | order by timestamp asc
+            """),
+
+        Q(Exceptions, "Error and critical log lines", Logs,
+            "Your app's own error and critical log messages, grouped by message, with a sample operation to trace.",
+            """
+            traces
+            | where severityLevel >= 3
+            | summarize count = count(), lastSeen = max(timestamp), sampleOperation = take_any(operation_Id)
+                by message = substring(message, 0, 200), cloud_RoleName
+            | order by count desc
+            """),
+
+        // ---- Performance (Application Insights) --------------------------------------------------------------------
+        Q(Performance, "Slowest operations (95th percentile)", Logs,
+            "Operations by their 95th-percentile duration, with volume and failures.",
+            """
+            requests
+            | summarize requests = count(), p95ms = round(percentile(duration, 95), 0), failures = countif(success == false)
+                by name, cloud_RoleName
+            | order by p95ms desc
+            """),
+
+        Q(Performance, "Failure rate by hour", Logs,
+            "Requests and failed-request percentage per hour: when things got worse.",
+            """
+            requests
+            | summarize requests = count(), failed = countif(success == false) by bin(timestamp, 1h)
+            | extend failedPercent = round(100.0 * failed / requests, 1)
+            | order by timestamp asc
+            """),
     ];
 
     public static IEnumerable<SavedQuery> For(IReadOnlyList<QueryKind> kinds) =>
-        All.Where(e => kinds.Any(k => k.Provider == e.Provider && k.Kind == e.Kind))
-            .Select(e => new SavedQuery
-            {
-                Name = e.Name, Description = e.Description, Provider = e.Provider, Kind = e.Kind, Text = e.Text,
-                AlertWhenRowsAbove = e.AlertWhenRowsAbove, AlertSeverity = e.AlertSeverity,
-            });
+        All.Where(e => kinds.Any(k => k.Provider == e.Provider && k.Kind == e.Kind));
+
+    /// <summary>A fresh copy (with its own id) to put in the library.</summary>
+    public static SavedQuery Copy(SavedQuery e) => new()
+    {
+        Category = e.Category, Name = e.Name, Description = e.Description, Provider = e.Provider, Kind = e.Kind, Text = e.Text,
+        TimeRangeHours = e.TimeRangeHours, AlertWhenRowsAbove = e.AlertWhenRowsAbove, AlertSeverity = e.AlertSeverity,
+    };
 }

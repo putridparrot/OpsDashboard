@@ -45,6 +45,11 @@ public sealed class SavedQuery
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "";
+
+    /// <summary>Groups the library, e.g. "Security" or "Exceptions".</summary>
+    public string Category { get; set; } = "";
+
+    /// <summary>What it finds and how to read the results.</summary>
     public string Description { get; set; } = "";
     public string Provider { get; set; } = "";
     public string Kind { get; set; } = "";

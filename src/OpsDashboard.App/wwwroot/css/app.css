@@ -240,3 +240,26 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-result th { position: sticky; top: 0; background: var(--od-bg); }
 .od-pin .od-result { max-height: none; border: 0; }
 @media (max-width: 900px) { .od-queries { grid-template-columns: 1fr; } }
+.od-query-description { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; color: var(--od-muted); background: transparent; border: 1px solid var(--od-border); border-radius: 4px; padding: 6px 10px; resize: vertical; }
+.od-query-list .od-label { margin-top: 14px; }
+.od-query-list ul { margin-top: 2px; }
+.od-example-head { display: flex; justify-content: space-between; align-items: center; }
+.od-examples { list-style: none; padding: 0; margin: 0; }
+.od-examples li { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 0; border-bottom: 1px solid var(--od-border); }
+.od-examples li > div:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+/* Code editor (OpsDashboard.Ui/CodeEditor): a transparent textarea over highlighted text, with line numbers. */
+.od-code { --od-code-lh: 20px; display: flex; border: 1px solid var(--od-border); border-radius: 4px; background: var(--od-code-bg); font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-size: 13px; line-height: var(--od-code-lh); overflow: hidden; }
+.od-code:focus-within { border-color: var(--od-accent); }
+.od-code-gutter { flex: 0 0 auto; min-width: 3ch; padding: 8px 8px 8px 10px; text-align: right; white-space: pre; color: var(--od-muted); opacity: .7; user-select: none; overflow: hidden; border-right: 1px solid var(--od-border); height: calc(var(--od-code-lines) * var(--od-code-lh)); box-sizing: content-box; }
+.od-code-body { position: relative; flex: 1; min-width: 0; height: calc(var(--od-code-lines) * var(--od-code-lh) + 16px); }
+.od-code-highlight, .od-code-input { position: absolute; inset: 0; margin: 0; padding: 8px 10px; border: 0; font: inherit; line-height: inherit; white-space: pre; tab-size: 4; overflow: auto; box-sizing: border-box; }
+.od-code-highlight { pointer-events: none; color: var(--od-text); overflow: hidden; }
+.od-code-input { resize: none; background: transparent; color: transparent; caret-color: var(--od-text); outline: none; }
+.od-code-input::selection { background: color-mix(in srgb, var(--od-accent) 30%, transparent); color: transparent; }
+.od-code-input::placeholder { color: var(--od-muted); }
+.od-k-kw { color: #0f54d6; font-weight: 600; } .od-k-fn { color: #8a3ffc; } .od-k-str { color: #a31515; }
+.od-k-num { color: #098658; } .od-k-com { color: #6a737d; font-style: italic; } .od-k-pipe { color: #c2410c; font-weight: 700; } .od-k-op { color: #6b4fbb; }
+:root[data-theme="dark"] .od-k-kw { color: #6cb6ff; } :root[data-theme="dark"] .od-k-fn { color: #d2a8ff; }
+:root[data-theme="dark"] .od-k-str { color: #f0a96b; } :root[data-theme="dark"] .od-k-num { color: #7ee2b8; }
+:root[data-theme="dark"] .od-k-com { color: #8b949e; } :root[data-theme="dark"] .od-k-pipe { color: #ff9f5a; } :root[data-theme="dark"] .od-k-op { color: #c4b5fd; }

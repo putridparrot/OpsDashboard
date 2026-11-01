@@ -3,13 +3,13 @@ using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using OpsDashboard.Core.Settings;
-using OpsDashboard.Shell;
+using OpsDashboard.App;
 
-namespace OpsDashboard.Windows;
+namespace OpsDashboard.Desktop.Windows;
 
 public partial class App : Application
 {
-    private ShellStartup? _startup;
+    private AppStartup? _startup;
     private ServiceProvider? _services;
     private MainWindow? _window;
     private TrayIcon? _tray;
@@ -19,7 +19,7 @@ public partial class App : Application
         base.OnStartup(e);
         DispatcherUnhandledException += OnUnhandledException;
 
-        _startup = ShellStartup.Open();
+        _startup = AppStartup.Open();
         var host = new WindowsDesktopHost();
 
         var services = new ServiceCollection();

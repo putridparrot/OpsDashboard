@@ -11,7 +11,7 @@ using System.Windows.Media.Imaging;
 using OpsDashboard.Core.Findings;
 using OpsDashboard.Core.Model;
 
-namespace OpsDashboard.Windows;
+namespace OpsDashboard.Desktop.Windows;
 
 /// <summary>The notification-area icon: coloured by the worst open finding, with Open and Exit in its menu.</summary>
 internal sealed class TrayIcon : IDisposable

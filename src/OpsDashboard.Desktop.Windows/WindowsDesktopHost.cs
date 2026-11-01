@@ -1,9 +1,9 @@
 using System;
 using System.Windows;
 using OpsDashboard.Core.Findings;
-using OpsDashboard.Shell;
+using OpsDashboard.App;
 
-namespace OpsDashboard.Windows;
+namespace OpsDashboard.Desktop.Windows;
 
 /// <summary>Tray icon, notifications and title bar for the shell. Calls can come from any thread.</summary>
 internal sealed class WindowsDesktopHost : IDesktopHost

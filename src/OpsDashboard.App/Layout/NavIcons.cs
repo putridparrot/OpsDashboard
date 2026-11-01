@@ -1,7 +1,7 @@
 using Microsoft.FluentUI.AspNetCore.Components;
 using Icons = Microsoft.FluentUI.AspNetCore.Components.Icons;
 
-namespace OpsDashboard.Shell.Layout;
+namespace OpsDashboard.App.Layout;
 
 /// <summary>
 /// Plugins name their nav icon as text (the core doesn't reference Fluent UI), so it's looked up here among the

@@ -1,7 +1,7 @@
 using OpsDashboard.Core.Findings;
 using OpsDashboard.Core.Settings;
 
-namespace OpsDashboard.Shell;
+namespace OpsDashboard.App;
 
 /// <summary>Keeps the host's status (tray icon) current and notifies when a new serious finding opens.</summary>
 public sealed class ProblemNotifier(FindingService findings, SettingsService settings, IDesktopHost host) : IDisposable

@@ -75,11 +75,31 @@ public static class AzureRules
             p => SubscriptionNotVisible(p.Target ?? "the subscription")),
 
         Rule("azure.resource-graph-query",
-            p => p.HasErrorCode("BadRequest") && p.MessageContains("query") || p.HasErrorCode("InvalidQuery"),
-            _ => new Explanation("azure.resource-graph-query",
+            p => p.MessageContains("InvalidQuery") || p.MessageContains("ParserFailure") || p.HasErrorCode("InvalidQuery"),
+            p => new Explanation("azure.resource-graph-query",
                 "Resource Graph rejected the query",
-                "The query text isn't valid KQL for Resource Graph, usually because of a filter value with unusual characters.",
-                ["Simplify the search text and try again.", "Run the query from the CLI to see the exact error."])),
+                $"The query isn't valid KQL for Resource Graph{ServerDetail(p.Message)}.",
+                [
+                    "A column named after a KQL keyword (time, type, count…) must be renamed, e.g. 'time' to 'generatedAt'.",
+                    "Resource Graph supports a subset of KQL; check the operators you use are in it.",
+                    "Try it in Resource Graph Explorer in the portal, which points at the exact place.",
+                ])),
+
+        Rule("azure.log-analytics-query",
+            p => p.MessageContains("SemanticError") || p.MessageContains("SyntaxError") || p.HasErrorCode("BadArgumentError"),
+            p => ServerDetail(p.Message) is var detail && detail.Contains("resolve", StringComparison.OrdinalIgnoreCase)
+                ? new Explanation("azure.log-analytics-missing",
+                    "That table or column isn't in this workspace",
+                    $"The query uses a table or column this workspace doesn't have{detail}. Usually the logs it needs aren't being sent here.",
+                    [
+                        "Check the resource's Diagnostic settings send those logs to this workspace (e.g. Key Vault AuditEvent, Activity log, App Service HTTP logs).",
+                        "Application Insights tables (requests, exceptions…) need an Application Insights resource as the target, not the workspace.",
+                        "Newly enabled logs can take a few minutes to appear.",
+                    ])
+                : new Explanation("azure.log-analytics-query",
+                    "Log Analytics rejected the query",
+                    $"The query isn't valid KQL{detail}.",
+                    ["Check the line and position mentioned.", "Try it in the workspace's Logs blade in the portal for highlighting."])),
     ];
 
     public static Explanation AksLocalAccountsOnly(string cluster) => new(
@@ -102,6 +122,26 @@ public static class AzureRules
         $"Your Azure sign-in can't see subscription {subscriptionIds}. It may be in another tenant, have been cancelled, or you may have no role on it.",
         ["List the subscriptions you can see and compare the ids.", "If it's in another tenant, run az login --tenant <tenant-id>."],
         "az account list --all -o table");
+
+    /// <summary>
+    /// The useful part of an Azure error body: the innermost specific message, and where a parser failed. Generic
+    /// wrappers ("The request had some invalid properties", "A semantic error occurred") are skipped.
+    /// Returns ": …" ready to append, or "".
+    /// </summary>
+    internal static string ServerDetail(string message)
+    {
+        string[] generic = ["Please provide", "Query is invalid", "invalid properties", "semantic error occurred", "ParserFailure", "syntax error occurred"];
+        var messages = System.Text.RegularExpressions.Regex.Matches(message, "\"message\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+            .Select(m => System.Text.RegularExpressions.Regex.Unescape(m.Groups[1].Value))
+            .Where(m => !generic.Any(g => m.Contains(g, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        var token = System.Text.RegularExpressions.Regex.Match(message, "\"token\"\\s*:\\s*\"([^\"]*)\"");
+        var position = System.Text.RegularExpressions.Regex.Match(message, "\"characterPositionInLine\"\\s*:\\s*(\\d+)");
+        var where = token.Success ? $" near '{token.Groups[1].Value}'{(position.Success ? $" (character {position.Groups[1].Value})" : "")}" : "";
+
+        return messages.Count > 0 ? $": {messages[^1].TrimEnd('.')}{where}" : where.Length > 0 ? $": it couldn't be parsed{where}" : "";
+    }
 
     private static PatternRule Rule(string id, Func<ProblemContext, bool> matches, Func<ProblemContext, Explanation> explain) =>
         new(id, Order, matches, explain);

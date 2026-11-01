@@ -1,8 +1,8 @@
-<Window x:Class="OpsDashboard.Windows.MainWindow"
+<Window x:Class="OpsDashboard.Desktop.Windows.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:blazor="clr-namespace:Microsoft.AspNetCore.Components.WebView.Wpf;assembly=Microsoft.AspNetCore.Components.WebView.Wpf"
-        xmlns:shell="clr-namespace:OpsDashboard.Shell;assembly=OpsDashboard.Shell"
+        xmlns:shell="clr-namespace:OpsDashboard.App;assembly=OpsDashboard.App"
         Title="Ops Dashboard" Width="1440" Height="920" MinWidth="720" MinHeight="480"
         WindowStartupLocation="CenterScreen">
     <blazor:BlazorWebView x:Name="WebView" HostPage="wwwroot\index.html">

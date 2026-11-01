@@ -70,3 +70,34 @@ public sealed class AzureRulesTests
     public void Unreadable_tokens_give_no_claims_rather_than_failing() =>
         Assert.Equal(new TokenClaims(null, null), TokenClaims.Read("not-a-jwt"));
 }
+
+public sealed class QueryErrorTests
+{
+    private static readonly ExplanationEngine Engine = new([.. CommonRules.All, .. AzureRules.All]);
+
+    [Fact]
+    public void Resource_graph_parser_failures_name_the_token_and_position()
+    {
+        const string body = """Bad Request({"error":{"code":"BadRequest","message":"Please provide below info","details":[{"code":"InvalidQuery","message":"Query is invalid."},{"code":"ParserFailure","message":"ParserFailure","line":1,"characterPositionInLine":155,"token":"time"}]}})""";
+
+        var why = Engine.Explain(new OpsDashboard.Core.Model.ProblemContext("Running", body) { Provider = ProviderNames.Azure, StatusCode = 400 });
+
+        Assert.Equal("azure.resource-graph-query", why.RuleId);
+        Assert.Contains("near 'time' (character 155)", why.LikelyCause);
+    }
+
+    [Fact]
+    public void Missing_log_analytics_tables_are_explained_as_logs_not_being_sent()
+    {
+        const string body = """ErrorCode: BadArgumentError Content: {"error":{"message":"The request had some invalid properties","code":"BadArgumentError","innererror":{"code":"SemanticError","message":"A semantic error occurred.","innererror":{"code":"SEM0100","message":"'where' operator: Failed to resolve table or column expression named 'AzureDiagnostics'"}}}}""";
+
+        var why = Engine.Explain(new OpsDashboard.Core.Model.ProblemContext("Running", body) { Provider = ProviderNames.Azure, StatusCode = 400 });
+
+        Assert.Equal("azure.log-analytics-missing", why.RuleId);
+        Assert.Contains("named 'AzureDiagnostics'", why.LikelyCause);
+    }
+
+    [Fact]
+    public void Generic_wrappers_alone_give_no_detail() =>
+        Assert.Equal("", AzureRules.ServerDetail("""{"message":"The request had some invalid properties"}"""));
+}

@@ -1,10 +1,10 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/OpsDashboard.Core/OpsDashboard.Core.csproj" />
-    <Project Path="src/OpsDashboard.Photino/OpsDashboard.Photino.csproj" />
-    <Project Path="src/OpsDashboard.Shell/OpsDashboard.Shell.csproj" />
+    <Project Path="src/OpsDashboard.Desktop.CrossPlatform/OpsDashboard.Desktop.CrossPlatform.csproj" />
+    <Project Path="src/OpsDashboard.App/OpsDashboard.App.csproj" />
     <Project Path="src/OpsDashboard.Ui/OpsDashboard.Ui.csproj" />
-    <Project Path="src/OpsDashboard.Windows/OpsDashboard.Windows.csproj" />
+    <Project Path="src/OpsDashboard.Desktop.Windows/OpsDashboard.Desktop.Windows.csproj" />
   </Folder>
   <Folder Name="/src/Plugins/">
     <Project Path="src/Plugins/OpsDashboard.Plugins.Azure/OpsDashboard.Plugins.Azure.csproj" />

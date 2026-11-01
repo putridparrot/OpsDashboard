@@ -1,6 +1,6 @@
 using OpsDashboard.Core.Findings;
 
-namespace OpsDashboard.Shell;
+namespace OpsDashboard.App;
 
 /// <summary>What the native window host (WPF on Windows, Photino elsewhere) can do for the shell.</summary>
 public interface IDesktopHost

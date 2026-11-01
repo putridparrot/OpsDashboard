@@ -6,14 +6,14 @@ using OpsDashboard.Core.Plugins;
 using OpsDashboard.Core.Settings;
 using OpsDashboard.Core.Storage;
 
-namespace OpsDashboard.Shell;
+namespace OpsDashboard.App;
 
 /// <summary>Start-up shared by every host: local database, plugins, services, background checks.</summary>
-public sealed class ShellStartup : IAsyncDisposable
+public sealed class AppStartup : IAsyncDisposable
 {
     private IServiceProvider? _services;
 
-    private ShellStartup(LocalDatabase database, PluginCatalog plugins)
+    private AppStartup(LocalDatabase database, PluginCatalog plugins)
     {
         Database = database;
         Plugins = plugins;
@@ -24,11 +24,11 @@ public sealed class ShellStartup : IAsyncDisposable
     public PluginCatalog Plugins { get; }
 
     /// <summary>Opens local data and discovers the plugins next to the executable.</summary>
-    public static ShellStartup Open()
+    public static AppStartup Open()
     {
         var database = LocalDatabase.OpenFile(LocalDatabase.DefaultPath());
         var disabled = new SettingsService(new SettingsStore(database)).Current.DisabledPlugins;
-        return new ShellStartup(database, PluginCatalog.Discover(AppContext.BaseDirectory, disabled));
+        return new AppStartup(database, PluginCatalog.Discover(AppContext.BaseDirectory, disabled));
     }
 
     public void ConfigureServices(IServiceCollection services, IDesktopHost host)

@@ -8,8 +8,8 @@ Linux. See [design.md](design.md) for the full spec.
 Needs the .NET 10 SDK, and the Azure CLI signed in (`az login`).
 
 ```sh
-dotnet run --project src/OpsDashboard.Windows    # Windows: WPF window with tray support
-dotnet run --project src/OpsDashboard.Photino    # macOS / Linux (also runs on Windows, without a tray)
+dotnet run --project src/OpsDashboard.Desktop.Windows          # Windows: WPF window with tray support
+dotnet run --project src/OpsDashboard.Desktop.CrossPlatform    # macOS / Linux (also runs on Windows, without a tray)
 dotnet test
 ```
 
@@ -22,17 +22,17 @@ under the local app-data folder (`%LOCALAPPDATA%` on Windows, `~/Library/Applica
 | Project | What it is |
 |---|---|
 | `src/OpsDashboard.Core` | Cloud-neutral core: shared records, plugin contract, provider capability interfaces, explanation rules, findings, background-check scheduler, page cache, settings, SQLite store. Knows nothing about any cloud. |
-| `src/OpsDashboard.Ui` | Shared Blazor components: page header with help flyout, flyout, refresh bar, "Why?" panel, blind spots, environment picker. |
-| `src/OpsDashboard.Shell` | The app itself: navigation, top bar, theme, Overview, Findings, Plugins, Settings, start-up (`ShellStartup`) and the `IDesktopHost` contract the native hosts implement. |
-| `src/OpsDashboard.Windows` | Windows host: WPF + BlazorWebView, tray icon (coloured by the worst open finding), notifications, dark title bar. |
-| `src/OpsDashboard.Photino` | macOS / Linux host: Photino window. |
+| `src/OpsDashboard.Ui` | Shared Blazor components: page header with help flyout, flyout, refresh bar, "Why?" panel, blind spots, environment picker, code editor. |
+| `src/OpsDashboard.App` | The app itself: navigation, top bar, theme, Overview, Findings, Plugins, Settings, start-up (`AppStartup`) and the `IDesktopHost` contract the native hosts implement. |
+| `src/OpsDashboard.Desktop.Windows` | Windows host: WPF + BlazorWebView, tray icon (coloured by the worst open finding), notifications, dark title bar. |
+| `src/OpsDashboard.Desktop.CrossPlatform` | macOS / Linux host: Photino window (also runs on Windows, without a tray). |
 | `src/Plugins/OpsDashboard.Plugins.Azure` | Azure: sign-in (Azure CLI / azd / Azure PowerShell login), subscriptions and resource groups, Resource Graph inventory, AKS clusters, Service Health and Resource Health (the **Azure status** page), KQL against Resource Graph and Log Analytics, Azure "Why?" rules. |
 | `src/Plugins/OpsDashboard.Plugins.Inventory` | The cloud-neutral Resources page. |
 | `src/Plugins/OpsDashboard.Plugins.Kubernetes` | Kubernetes: problems, workloads, routes, Helm releases, events archive, workload pages with pod stories, live logs. |
 | `src/Plugins/OpsDashboard.Plugins.Queries` | The query library: save, run and pin queries (in any language a provider offers) to the Overview. |
 | `tests/*` | Unit tests for every rule and judgement (principle 8). |
 
-## Phase 1: shell
+## Phase 1: the app
 
 - **Environments** (Settings): name an environment and add the scopes it covers: Azure subscriptions or resource
   groups, kubeconfig contexts, or a mix. The header picker on each page selects one or more environments.
@@ -131,3 +131,21 @@ second half.
   and run it in the background every 5 minutes to once a day; set an **alert limit** and a severity to raise a finding
   (and colour the card) when it returns more rows than the limit, or a larger number for one-number results such as
   `| count`. *Add examples* gives a few starters. The library is saved with your settings and included in exports.
+
+### Query editor
+
+The query box is a small built-in code editor (`OpsDashboard.Ui/CodeEditor`, no external library, works offline):
+line numbers, KQL highlighting in both themes, Tab / Shift+Tab to indent, Enter keeps the indentation, Ctrl+Enter
+runs the query.
+
+### Example queries
+
+*Examples…* on the Queries page opens a catalogue to copy from, by category: **Inventory**, **Security posture**
+(Defender for Cloud alerts and recommendations, admin ports open to the internet, risky storage, key vault, SQL and
+web app settings), **Suspicious calls** (exploit-path probing, injection attempts, 401/403 bursts, request floods,
+scanner user agents, unusual HTTP methods), **Who changed what** (role and policy changes, deletions, Key Vault secret
+use and denials, failed sign-ins), **Exceptions and failures** (by problem, new since last week, by release, failing
+requests and dependencies, tracing one operation end to end, error logs) and **Performance**. Each says which target
+it needs: Resource Graph ones use your subscriptions; Application Insights ones need an Application Insights resource
+as the target; the others need the named logs sent to the chosen Log Analytics workspace. If those logs aren't there,
+the "Why?" says so.

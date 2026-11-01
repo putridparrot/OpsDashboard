@@ -1,15 +1,15 @@
 using OpsDashboard.Core.Findings;
-using OpsDashboard.Shell;
+using OpsDashboard.App;
 using Photino.Blazor;
 
-namespace OpsDashboard.Photino;
+namespace OpsDashboard.Desktop.CrossPlatform;
 
 public static class Program
 {
     [STAThread]
     public static void Main(string[] args)
     {
-        var startup = ShellStartup.Open();
+        var startup = AppStartup.Open();
         var host = new PhotinoDesktopHost();
 
         var builder = PhotinoBlazorAppBuilder.CreateDefault(args);
