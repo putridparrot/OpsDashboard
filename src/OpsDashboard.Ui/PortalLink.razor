@@ -1,0 +1,22 @@
+@* Opens a resource in its cloud's portal (Azure portal, AWS console, Google Cloud console). Renders nothing if the id isn't one. *@
+@using OpsDashboard.Core.Providers
+
+@if (Provider is not null && ResourceId is not null && PortalLinks.For(Provider, ResourceId) is { } link)
+{
+    <ExternalLink Url="@link.Url" Title="@link.Title" Class="od-icon-link">
+        <FluentIcon Value="@(new Icons.Regular.Size16.Open())" Width="14px" />
+        @if (ShowText)
+        {
+            <span>@link.Title</span>
+        }
+    </ExternalLink>
+}
+
+@code {
+    [Parameter] public string? Provider { get; set; }
+
+    [Parameter] public string? ResourceId { get; set; }
+
+    /// <summary>Show "Open in the … portal" next to the icon.</summary>
+    [Parameter] public bool ShowText { get; set; }
+}

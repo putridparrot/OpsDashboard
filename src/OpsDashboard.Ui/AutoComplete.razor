@@ -1,0 +1,123 @@
+@* A text box with a suggestion list: type to filter, ↑/↓ to move, Enter to pick (and submit), Esc to close. *@
+
+<div class="od-ac" @onfocusout="CloseLater">
+    <input class="od-ac-input" type="text" value="@Value" placeholder="@Placeholder" autocomplete="off" spellcheck="false"
+           role="combobox" aria-label="@Label" aria-expanded="@(Showing ? "true" : "false")" aria-controls="@_listId" aria-autocomplete="list"
+           aria-activedescendant="@(Showing && _active >= 0 ? $"{_listId}-{_active}" : null)"
+           @oninput="OnInputAsync" @onkeydown="OnKeyDownAsync" @onfocus="() => _open = true" @onclick="() => _open = true" />
+    @if (Showing)
+    {
+        <ul class="od-ac-list" id="@_listId" role="listbox" aria-label="@Label">
+            @for (var i = 0; i < _shown.Count; i++)
+            {
+                var index = i;
+                var item = _shown[i];
+                <li id="@($"{_listId}-{index}")" role="option" aria-selected="@(index == _active ? "true" : "false")"
+                    class="@(index == _active ? "active" : "")" @onmousedown="() => PickAsync(item)" @onmousedown:preventDefault
+                    @onmouseover="() => _active = index">
+                    <span class="od-ac-value">@Highlight(item.Value)</span>
+                    @if (item.Detail is not null)
+                    {
+                        <span class="od-ac-detail">@item.Detail</span>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</div>
+
+@code {
+    [Parameter] public string? Value { get; set; }
+
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+
+    [Parameter] public IReadOnlyList<Suggestion> Items { get; set; } = [];
+
+    [Parameter] public string? Placeholder { get; set; }
+
+    [Parameter] public string Label { get; set; } = "Search";
+
+    [Parameter] public int MaxItems { get; set; } = 12;
+
+    /// <summary>Enter (or picking a suggestion) submits.</summary>
+    [Parameter] public EventCallback OnSubmit { get; set; }
+
+    private readonly string _listId = $"od-ac-{Guid.NewGuid():N}";
+    private IReadOnlyList<Suggestion> _shown = [];
+    private bool _open;
+    private int _active = -1;
+
+    private bool Showing => _open && _shown.Count > 0;
+
+    protected override void OnParametersSet() => Refilter();
+
+    private void Refilter()
+    {
+        _shown = Suggestions.Filter(Items, Value, MaxItems);
+        if (_active >= _shown.Count)
+            _active = _shown.Count - 1;
+    }
+
+    private async Task OnInputAsync(ChangeEventArgs e)
+    {
+        Value = e.Value?.ToString();
+        _open = true;
+        _active = -1;
+        Refilter();
+        await ValueChanged.InvokeAsync(Value);
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case "ArrowDown":
+                _open = true;
+                if (_shown.Count > 0)
+                    _active = (_active + 1) % _shown.Count;
+                break;
+            case "ArrowUp":
+                if (_shown.Count > 0)
+                    _active = _active <= 0 ? _shown.Count - 1 : _active - 1;
+                break;
+            case "Escape":
+                _open = false;
+                _active = -1;
+                break;
+            case "Enter":
+                if (Showing && _active >= 0)
+                    await PickAsync(_shown[_active]);
+                else
+                {
+                    _open = false;
+                    await OnSubmit.InvokeAsync();
+                }
+                break;
+        }
+    }
+
+    private async Task PickAsync(Suggestion item)
+    {
+        Value = item.Value;
+        _open = false;
+        _active = -1;
+        await ValueChanged.InvokeAsync(Value);
+        await OnSubmit.InvokeAsync();
+    }
+
+    /// <summary>Closes after focus leaves, unless it moved into the list (mousedown is prevented there).</summary>
+    private void CloseLater()
+    {
+        _open = false;
+        _active = -1;
+    }
+
+    private RenderFragment Highlight(string text)
+    {
+        var typed = Value?.Trim() ?? "";
+        var at = typed.Length == 0 ? -1 : text.IndexOf(typed, StringComparison.OrdinalIgnoreCase);
+        return at < 0
+            ? @<text>@text</text>
+            : @<text>@text[..at]<mark>@text.Substring(at, typed.Length)</mark>@text[(at + typed.Length)..]</text>;
+    }
+}

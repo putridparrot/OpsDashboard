@@ -10,9 +10,15 @@ public sealed record InventoryResult(
     bool Truncated);
 
 /// <summary>Searches every selected environment through whichever inventory providers its scopes need.</summary>
-public sealed class ResourceInventoryService(IEnumerable<IResourceInventoryProvider> providers, ExplanationEngine explanations)
+/// <param name="discoveries">
+/// Providers a plugin knows but doesn't inventory (e.g. kubeconfig contexts, which aren't cloud resources) are skipped
+/// quietly; only providers no plugin knows at all are reported as blind spots.
+/// </param>
+public sealed class ResourceInventoryService(
+    IEnumerable<IResourceInventoryProvider> providers, ExplanationEngine explanations, IEnumerable<IScopeDiscovery>? discoveries = null)
 {
     private readonly IReadOnlyList<IResourceInventoryProvider> _providers = providers.ToList();
+    private readonly HashSet<string> _known = (discoveries ?? []).Select(d => d.Provider).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     /// <exception cref="ExplainedException">Every source failed, so there's nothing to show.</exception>
     public async Task<InventoryResult> SearchAsync(
@@ -28,6 +34,8 @@ public sealed class ResourceInventoryService(IEnumerable<IResourceInventoryProvi
                 var provider = _providers.FirstOrDefault(p => string.Equals(p.Provider, providerName, StringComparison.OrdinalIgnoreCase));
                 if (provider is null)
                 {
+                    if (_known.Contains(providerName))
+                        continue;
                     blindSpots.Add(new BlindSpot("Resources", $"{providerName} scopes in {env.Name}",
                         $"No enabled plugin lists {providerName} resources."));
                     continue;

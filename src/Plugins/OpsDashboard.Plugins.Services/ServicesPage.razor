@@ -1,0 +1,433 @@
+@page "/services"
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject ServiceMapService Services
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="Services" Description="How your services call each other and what they depend on, and how healthy each call is." ShowEnvironments="true">
+    <WhatItShows>
+        <p>Every service that reports telemetry, the calls between them, and what they depend on (databases, storage, queues,
+            caches, external APIs). Each service and call is marked healthy, degraded, failing or silent by comparing the
+            chosen window with the one before it. Lines get thicker with more calls. Click anything for detail.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Each cloud plugin builds its part of the map from application telemetry; parts from different subscriptions or clouds
+            are merged by service name. On Azure: requests and dependencies from every Application Insights resource in the
+            environments. A call is matched to the service it reached by Application Insights' correlation ids, or else by host
+            name. App Service and Function apps are recognised from Resource Graph, Kubernetes services from their pod names.</p>
+        <p><strong>Failing</strong>: at least @ServiceRules.MinimumFailures failures and @ServiceRules.Percent(ServiceRules.FailingRate) or more.
+            <strong>Degraded</strong>: @ServiceRules.Percent(ServiceRules.DegradedRate) or more failing, or p95 over @ServiceRules.Duration(ServiceRules.SlowP95Ms),
+            or p95 at least @ServiceRules.SlowdownFactor× the previous window's. <strong>Silent</strong>: traffic before, none now.
+            The background "Services" check raises failing and silent services and failing or degraded calls as findings.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in Shown?.Commands ?? [])
+        {
+            <CommandBlock Command="@command" />
+        }
+        @if (Shown is null || Shown.Commands.Count == 0)
+        {
+            <p>The commands appear once the map has loaded.</p>
+        }
+    </SeeItYourself>
+</PageHeader>
+
+<div class="od-toolbar">
+    <label class="od-muted">
+        Window
+        <select class="od-select" value="@_state.WindowMinutes" @onchange="WindowChangedAsync">
+            @foreach (var (minutes, label) in Windows)
+            {
+                <option value="@minutes">@label</option>
+            }
+        </select>
+    </label>
+    <span class="od-muted od-small">compared with the @(Windows.First(w => w.Minutes == _state.WindowMinutes).Label.ToLowerInvariant()) before</span>
+    <FluentCheckbox Value="_state.Sample" ValueChanged="SampleChanged" Label="Show sample data" />
+</div>
+
+@if (!_state.Sample)
+{
+    <RefreshBar Data="_data" PageKey="services" OnRefresh="RefreshAsync" />
+    <BlindSpotList Items="_data.BlindSpots" />
+}
+else
+{
+    <FluentMessageBar Intent="MessageIntent.Info" AllowDismiss="false" Title="Sample data">
+        This is a made-up shop, to show how the map works. These are not your services.
+    </FluentMessageBar>
+}
+
+@if (Shown is { } result)
+{
+    var map = result.Map;
+    var services = map.Nodes.Where(n => n.Kind == ServiceKind.Service).Select(n => ServiceRules.Judge(n).Health).ToList();
+
+    @if (map.Nodes.Count == 0)
+    {
+        <FluentMessageBar Intent="MessageIntent.Info" AllowDismiss="false" Title="No services in this window">
+            No requests or calls were recorded in the selected environments in the last @(Windows.First(w => w.Minutes == _state.WindowMinutes).Label.ToLowerInvariant()).
+            Try a longer window, check the telemetry sources below, or tick <em>Show sample data</em> to see how the map looks.
+        </FluentMessageBar>
+    }
+    else
+    {
+        <section class="od-tiles" aria-label="Services by health">
+            @Tile("Failing", services.Count(h => h == ServiceHealth.Failing), "error")
+            @Tile("Degraded", services.Count(h => h == ServiceHealth.Degraded), "warning")
+            @Tile("Silent", services.Count(h => h == ServiceHealth.Silent), "warning")
+            @Tile("Healthy", services.Count(h => h is ServiceHealth.Healthy or ServiceHealth.Idle), "good")
+        </section>
+
+        <div class="od-map-legend od-small">
+            <span><i class="od-h-healthy"></i>healthy</span><span><i class="od-h-degraded"></i>degraded</span>
+            <span><i class="od-h-failing"></i>failing</span><span><i class="od-h-silent"></i>silent / stopped</span>
+            <span class="od-muted">Thicker lines carry more calls. Click a service or a line for details.</span>
+        </div>
+
+        <ServiceGraph Map="map" Selected="@_selected" OnSelect="Select" />
+    }
+
+    @if (map.Sources.Count > 0 && !_state.Sample)
+    {
+        <details class="od-reproduce">
+            <summary>Telemetry read (@map.Sources.Count source(s))</summary>
+            <table class="od-table">
+                <thead><tr><th>Source</th><th>Requests</th><th>Calls</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var source in map.Sources.OrderByDescending(s => s.Requests))
+                    {
+                        <tr>
+                            <td>@source.Name <ProviderTag Provider="@source.Provider" Source="@source.Id" /></td>
+                            <td>@source.Requests.ToString("N0")</td>
+                            <td>@source.Calls.ToString("N0")</td>
+                            <td class="@(source.Problem is null ? "od-muted" : "od-bad") od-small">@(source.Problem ?? (source.Requests + source.Calls == 0 ? "no telemetry in this window" : ""))</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            <p class="od-muted od-small">Counts cover this window and the one before. A source with nothing in it usually means the service isn't sending telemetry there, or had no traffic.</p>
+        </details>
+    }
+    @if (result.Commands.Count > 0)
+    {
+        <details class="od-reproduce">
+            <summary>Run it yourself: the queries behind this map</summary>
+            @foreach (var command in result.Commands)
+            {
+                <CommandBlock Command="@command" />
+            }
+        </details>
+    }
+}
+
+<Flyout @bind-Open="_flyoutOpen" Title="@FlyoutTitle">
+    @if (Shown is { } r && SelectedNode(r.Map) is { } node)
+    {
+        var verdict = ServiceRules.Judge(node);
+        <p>
+            <span class="od-health-pill od-h-@verdict.Health.ToString().ToLowerInvariant()">@verdict.Health</span>
+            @string.Join("; ", verdict.Reasons)
+        </p>
+        <dl class="od-facts">
+            <dt>Kind</dt><dd>@node.Kind@(node.Host is null ? "" : $" · {node.Host}")@(node.Instances > 1 ? $" · {node.Instances} instances" : "")</dd>
+            <dt>Environment</dt><dd>@node.EnvironmentName <ProviderTag Provider="@node.Provider" /></dd>
+            @if (node.ResourceId is { Length: > 0 } resourceId)
+            {
+                <dt>Resource</dt><dd><PortalLink Provider="@node.Provider" ResourceId="@resourceId" ShowText="true" /></dd>
+            }
+            @if (node.Origins.Any(o => OpsDashboard.Core.Providers.PortalLinks.For(node.Provider, o) is not null))
+            {
+                <dt>Telemetry</dt>
+                <dd>
+                    @foreach (var origin in node.Origins)
+                    {
+                        <div>@origin[(origin.LastIndexOf('/') + 1)..] <PortalLink Provider="@node.Provider" ResourceId="@origin" /></div>
+                    }
+                </dd>
+            }
+        </dl>
+        @if (node.Kind == ServiceKind.Service)
+        {
+            @Compare(node.Now, node.Before, r.Map.Window, "requests")
+        }
+        @Calls(r.Map, node)
+        @if (node.Host == "Kubernetes")
+        {
+            <p><a href="kubernetes?tab=workloads&q=@Uri.EscapeDataString(node.Name)">Its Kubernetes workloads</a></p>
+        }
+
+        @if (node.Kind == ServiceKind.Service && !_state.Sample)
+        {
+            <section>
+                <h3>Operations</h3>
+                @if (_details is null)
+                {
+                    <FluentProgressRing Width="16px" />
+                }
+                else if (_details.Operations.Count == 0)
+                {
+                    <p class="od-muted">No requests in this window.</p>
+                }
+                else
+                {
+                    <table class="od-table">
+                        <thead><tr><th>Operation</th><th>Rate</th><th>Failed</th><th>p95</th></tr></thead>
+                        <tbody>
+                            @foreach (var op in _details.Operations)
+                            {
+                                var opVerdict = ServiceRules.Judge(op.Stats, TrafficStats.None);
+                                <tr>
+                                    <td class="od-small">@op.Name @(op.FailureCodes.Count > 0 ? $"({string.Join(", ", op.FailureCodes)})" : "")</td>
+                                    <td class="od-small">@ServiceRules.PerMinute(op.Stats.Count, r.Map.Window)</td>
+                                    <td class="od-small @(opVerdict.Health == ServiceHealth.Failing ? "od-bad" : "")">@ServiceRules.Percent(op.Stats.FailureRate)</td>
+                                    <td class="od-small">@(op.Stats.P95Ms is { } p ? ServiceRules.Duration(p) : "")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                    @if (_details.Operations.FirstOrDefault(o => o.TraceCommand is not null) is { } failing)
+                    {
+                        <div class="od-label">Trace a failed "@failing.Name" end to end</div>
+                        <CommandBlock Command="@(failing.TraceCommand!)" />
+                    }
+                }
+            </section>
+            @if (_details is { Exceptions.Count: > 0 })
+            {
+                <section>
+                    <h3>Exceptions</h3>
+                    <ul class="od-list">
+                        @foreach (var ex in _details.Exceptions)
+                        {
+                            <li><strong>@ex.Count×</strong> <span class="od-small">@ex.Type: @ex.Message</span></li>
+                        }
+                    </ul>
+                    @if (_details.Exceptions.FirstOrDefault(x => x.TraceCommand is not null) is { } traced)
+                    {
+                        <div class="od-label">Trace one "@traced.Type" end to end</div>
+                        <CommandBlock Command="@(traced.TraceCommand!)" />
+                    }
+                </section>
+            }
+            @if (_details is { Commands.Count: > 0 })
+            {
+                <section>
+                    <h3>See it yourself</h3>
+                    @foreach (var command in _details.Commands)
+                    {
+                        <CommandBlock Command="@command" />
+                    }
+                </section>
+            }
+        }
+    }
+    else if (Shown is { } r2 && r2.Map.Edges.FirstOrDefault(e => e.Id == _selected) is { } edge)
+    {
+        var verdict = ServiceRules.Judge(edge);
+        <p>
+            <span class="od-health-pill od-h-@verdict.Health.ToString().ToLowerInvariant()">@verdict.Health</span>
+            @string.Join("; ", verdict.Reasons)
+        </p>
+        <dl class="od-facts">
+            <dt>From</dt><dd><button type="button" class="od-link" @onclick="() => Select(edge.From)">@NameOf(r2.Map, edge.From)</button></dd>
+            <dt>To</dt><dd><button type="button" class="od-link" @onclick="() => Select(edge.To)">@NameOf(r2.Map, edge.To)</button></dd>
+            <dt>Type</dt><dd>@edge.Type</dd>
+            @if (edge.FailureCodes.Count > 0)
+            {
+                <dt>Failures</dt><dd>@string.Join(", ", edge.FailureCodes)</dd>
+            }
+        </dl>
+        @Compare(edge.Now, edge.Before, r2.Map.Window, "calls")
+        <section>
+            <h3>What to look at</h3>
+            <ul>
+                @if (edge.Now.FailureRate >= ServiceRules.DegradedRate && edge.Now.Failures >= ServiceRules.MinimumFailures)
+                {
+                    <li>The failures are on the call: check the target's own failures and exceptions, then network or auth between them (codes: @string.Join(", ", edge.FailureCodes)).</li>
+                }
+                @if (edge.Now.P95Ms is { } p95 && (p95 >= ServiceRules.SlowP95Ms || edge.Before.P95Ms is { } b && p95 >= b * ServiceRules.SlowdownFactor))
+                {
+                    <li>Slow calls: compare with the target's own p95. If the target is fast, the time is lost in between (network, DNS, connection pool, retries, throttling).</li>
+                }
+                @if (verdict.Health == ServiceHealth.Silent)
+                {
+                    <li>No calls now: the caller may be down, or no longer uses this dependency.</li>
+                }
+                @if (verdict.Health == ServiceHealth.Healthy)
+                {
+                    <li>Nothing stands out.</li>
+                }
+            </ul>
+        </section>
+        @if (edge.TraceCommand is { } trace)
+        {
+            <div class="od-label">Trace a failed call end to end</div>
+            <CommandBlock Command="@trace" />
+        }
+    }
+</Flyout>
+
+@code {
+    private static readonly (int Minutes, string Label)[] Windows = [(15, "15 minutes"), (60, "Hour"), (360, "6 hours"), (1440, "24 hours")];
+
+    [SupplyParameterFromQuery(Name = "select")] public string? SelectParameter { get; set; }
+
+    private sealed class ServicesState
+    {
+        public int WindowMinutes { get; set; } = 60;
+        public bool Sample { get; set; }
+    }
+
+    private ServicesState _state = default!;
+    private PageData<ServiceMapResult> _data = default!;
+    private readonly CancellationTokenSource _leaving = new();
+    private string? _selected;
+    private bool _flyoutOpen;
+    private ServiceDetails? _details;
+
+    private TimeSpan Window => TimeSpan.FromMinutes(_state.WindowMinutes);
+
+    private ServiceMapResult? _sample;
+
+    private ServiceMapResult? Shown => _state.Sample
+        ? _sample ??= new ServiceMapResult(SampleMap.Create(Window), [], [], Time.GetUtcNow())
+        : _data.Value;
+
+    private string FlyoutTitle => Shown is { } r
+        ? SelectedNode(r.Map)?.Name ?? (r.Map.Edges.FirstOrDefault(e => e.Id == _selected) is { } e ? $"{NameOf(r.Map, e.From)} → {NameOf(r.Map, e.To)}" : "")
+        : "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _state = Cache.State<ServicesState>("services");
+        Settings.Changed += OnSettingsChanged;
+        await LoadAsync();
+        if (SelectParameter is { Length: > 0 } select)
+            await Select(select);
+    }
+
+    private string CacheKey() =>
+        $"services|{_state.WindowMinutes}|" + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}"));
+
+    private async Task LoadAsync()
+    {
+        _data = Cache.Get<ServiceMapResult>(CacheKey());
+        if (!_data.HasValue && !_state.Sample && Settings.SelectedEnvironments().Count > 0)
+            await RefreshAsync();
+    }
+
+    private Task RefreshAsync()
+    {
+        var environments = Settings.SelectedEnvironments();
+        var window = Window;
+        return _data.RefreshAsync(
+            async ct =>
+            {
+                var result = await Services.GetAsync(environments, window, ct);
+                return new PageLoad<ServiceMapResult>(result, result.BlindSpots);
+            },
+            ex => Explanations.Explain(ex, "Building the services map"),
+            Time,
+            _leaving.Token);
+    }
+
+    private async Task WindowChangedAsync(ChangeEventArgs e)
+    {
+        _state.WindowMinutes = int.TryParse(e.Value?.ToString(), out var m) ? m : 60;
+        _sample = null;
+        _selected = null;
+        await LoadAsync();
+    }
+
+    private async Task SampleChanged(bool on)
+    {
+        _state.Sample = on;
+        _selected = null;
+        _flyoutOpen = false;
+        if (!on)
+            await LoadAsync();
+    }
+
+    private async Task Select(string id)
+    {
+        _selected = id;
+        _flyoutOpen = true;
+        _details = null;
+        StateHasChanged();
+        if (!_state.Sample && Shown is { } r && SelectedNode(r.Map) is { Kind: ServiceKind.Service } node && Services.ProviderFor(node.Provider) is { } provider)
+        {
+            try
+            {
+                _details = await provider.GetDetailsAsync(node, Window, _leaving.Token);
+            }
+            catch (Exception) when (!_leaving.IsCancellationRequested)
+            {
+                _details = new ServiceDetails([], [], []);
+            }
+        }
+    }
+
+    private ServiceNode? SelectedNode(ServiceMap map) => map.Nodes.FirstOrDefault(n => n.Id.Equals(_selected, StringComparison.OrdinalIgnoreCase));
+
+    private static string NameOf(ServiceMap map, string id) => map.Nodes.FirstOrDefault(n => n.Id.Equals(id, StringComparison.OrdinalIgnoreCase))?.Name ?? id;
+
+    private RenderFragment Tile(string label, int count, string severity) =>
+        @<div class="od-tile od-tile-@severity @(count == 0 ? "zero" : "")">
+            <span class="od-tile-count">@count</span>
+            <span class="od-tile-label">@label</span>
+        </div>;
+
+    private static RenderFragment Compare(TrafficStats now, TrafficStats before, TimeSpan window, string what) =>
+        @<table class="od-table od-compare">
+            <thead><tr><th></th><th>Now</th><th>Before</th></tr></thead>
+            <tbody>
+                <tr><td>@what</td><td>@ServiceRules.PerMinute(now.Count, window) <span class="od-muted od-small">(@now.Count.ToString("N0"))</span></td><td>@ServiceRules.PerMinute(before.Count, window) <span class="od-muted od-small">(@before.Count.ToString("N0"))</span></td></tr>
+                <tr><td>failed</td><td>@ServiceRules.Percent(now.FailureRate) <span class="od-muted od-small">(@now.Failures.ToString("N0"))</span></td><td>@ServiceRules.Percent(before.FailureRate)</td></tr>
+                <tr><td>p95</td><td>@(now.P95Ms is { } a ? ServiceRules.Duration(a) : "–")</td><td>@(before.P95Ms is { } b ? ServiceRules.Duration(b) : "–")</td></tr>
+            </tbody>
+        </table>;
+
+    private RenderFragment Calls(ServiceMap map, ServiceNode node) =>
+        @<text>
+            @foreach (var (title, edges, other) in new[]
+            {
+                ("Calls", map.Edges.Where(e => e.From.Equals(node.Id, StringComparison.OrdinalIgnoreCase)).ToList(), (Func<ServiceEdge, string>)(e => e.To)),
+                ("Called by", map.Edges.Where(e => e.To.Equals(node.Id, StringComparison.OrdinalIgnoreCase)).ToList(), e => e.From),
+            })
+            {
+                @if (edges.Count > 0)
+                {
+                    <div class="od-label">@title</div>
+                    <ul class="od-list">
+                        @foreach (var e in edges)
+                        {
+                            var v = ServiceRules.Judge(e);
+                            <li>
+                                <i class="od-dot od-h-@v.Health.ToString().ToLowerInvariant()"></i>
+                                <button type="button" class="od-link" @onclick="() => Select(e.Id)">@NameOf(map, other(e))</button>
+                                <span class="od-muted od-small">@e.Type · @ServiceRules.PerMinute(e.Now.Count, map.Window) · @(e.Now.P95Ms is { } p ? $"p95 {ServiceRules.Duration(p)}" : "") @string.Join("; ", v.Reasons)</span>
+                            </li>
+                        }
+                    </ul>
+                }
+            }
+        </text>;
+
+    private void OnSettingsChanged() => InvokeAsync(async () =>
+    {
+        if (_state.Sample || ReferenceEquals(_data, Cache.Get<ServiceMapResult>(CacheKey())))
+            return;
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

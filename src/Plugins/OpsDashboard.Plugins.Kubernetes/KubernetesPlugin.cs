@@ -43,6 +43,7 @@ public sealed class KubernetesPlugin : IOpsPlugin
         services.AddSingleton<KubernetesService>();
         services.AddSingleton<IMonitorTask, KubernetesCheck>();
         services.AddTransient<LogStreamer>();
+        services.AddSingleton<IResourceLinkProvider, KubernetesResourceLinks>();
 
         foreach (var rule in KubeErrors.Rules)
             services.AddSingleton<IExplanationRule>(rule);

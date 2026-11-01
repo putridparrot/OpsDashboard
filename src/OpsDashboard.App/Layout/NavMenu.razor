@@ -1,11 +1,12 @@
 @implements IDisposable
 @inject PluginCatalog Plugins
 @inject FindingService Findings
+@inject NavigationManager Nav
 
 <nav class="od-nav" aria-label="Main">
     <FluentNavMenu Width="220" Title="Main menu">
         <FluentNavLink Href="" Match="NavLinkMatch.All" Icon="@(new Icons.Regular.Size20.Board())">Overview</FluentNavLink>
-        <FluentNavLink Href="findings" Icon="@(new Icons.Regular.Size20.Warning())">
+        <FluentNavLink Href="findings" Match="@MatchFor("findings")" Icon="@(new Icons.Regular.Size20.Warning())">
             Findings
             @if (_openFindings > 0)
             {
@@ -14,20 +15,32 @@
         </FluentNavLink>
         @foreach (var item in Plugins.NavItems)
         {
-            <FluentNavLink Href="@item.Href" Icon="@NavIcons.Resolve(item.Icon)">@item.Title</FluentNavLink>
+            <FluentNavLink Href="@item.Href" Match="@MatchFor(item.Href)" Icon="@NavIcons.Resolve(item.Icon)">@item.Title</FluentNavLink>
         }
-        <FluentNavLink Href="plugins" Icon="@(new Icons.Regular.Size20.PuzzlePiece())">Plugins</FluentNavLink>
-        <FluentNavLink Href="settings" Icon="@(new Icons.Regular.Size20.Settings())">Settings</FluentNavLink>
+        <FluentNavLink Href="plugins" Match="@MatchFor("plugins")" Icon="@(new Icons.Regular.Size20.PuzzlePiece())">Plugins</FluentNavLink>
+        <FluentNavLink Href="settings" Match="@MatchFor("settings")" Icon="@(new Icons.Regular.Size20.Settings())">Settings</FluentNavLink>
     </FluentNavMenu>
 </nav>
 
 @code {
     private int _openFindings;
 
+    private IEnumerable<string> Hrefs => Plugins.NavItems.Select(n => n.Href).Concat(["findings", "plugins", "settings"]);
+
+    /// <summary>
+    /// Only the most specific menu item for this page matches by prefix; the rest must match exactly. Otherwise
+    /// "kubernetes/logs" would highlight both Live logs and Kubernetes.
+    /// </summary>
+    private NavLinkMatch MatchFor(string href) =>
+        string.Equals(NavRoutes.MostSpecific(Nav.ToBaseRelativePath(Nav.Uri), Hrefs), href.Trim('/'), StringComparison.OrdinalIgnoreCase)
+            ? NavLinkMatch.Prefix
+            : NavLinkMatch.All;
+
     protected override void OnInitialized()
     {
         _openFindings = Findings.Open().Count;
         Findings.Changed += OnFindingsChanged;
+        Nav.LocationChanged += OnLocationChanged;
     }
 
     private void OnFindingsChanged() => InvokeAsync(() =>
@@ -36,5 +49,11 @@
         StateHasChanged();
     });
 
-    public void Dispose() => Findings.Changed -= OnFindingsChanged;
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Findings.Changed -= OnFindingsChanged;
+        Nav.LocationChanged -= OnLocationChanged;
+    }
 }

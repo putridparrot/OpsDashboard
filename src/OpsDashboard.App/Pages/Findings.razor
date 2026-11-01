@@ -64,7 +64,7 @@ else
                             }
                             @if (finding.ResourceId is not null)
                             {
-                                <dt>Resource</dt><dd><code>@finding.ResourceId</code></dd>
+                                <dt>Resource</dt><dd><code>@finding.ResourceId</code> <PortalLink Provider="@finding.Provider" ResourceId="@finding.ResourceId" ShowText="true" /></dd>
                             }
                             <dt>Raised by</dt><dd>@finding.CheckId</dd>
                         </dl>

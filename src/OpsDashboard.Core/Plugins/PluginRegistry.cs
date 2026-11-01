@@ -26,7 +26,9 @@ public static class PluginCapabilities
         (typeof(IKubernetesClusterProvider), "Kubernetes clusters", "Finds clusters and connects to them"),
         (typeof(IServiceHealthProvider), "Provider health", "Service issues, planned maintenance, advisories and resource health"),
         (typeof(Queries.IQueryRunner), "Queries", "Query languages you can run and pin to the Overview"),
+        (typeof(Services.IServiceMapProvider), "Service map", "Services, the calls between them, and their health from application telemetry"),
         (typeof(IOverviewContributor), "Overview cards", "Cards attached to the Overview"),
+        (typeof(IResourceLinkProvider), "Resource links", "Where to go from a resource: the cloud's portal or an app page"),
         (typeof(IMonitorTask), "Background checks", "Checks that run on a schedule and raise findings"),
         (typeof(IExplanationRule), "\"Why?\" rules", "Rules that explain errors and problems"),
     ];

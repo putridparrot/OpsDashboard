@@ -7,6 +7,7 @@ using OpsDashboard.Core.Pages;
 using OpsDashboard.Core.Plugins;
 using OpsDashboard.Core.Providers;
 using OpsDashboard.Core.Queries;
+using OpsDashboard.Core.Services;
 using OpsDashboard.Core.Settings;
 using OpsDashboard.Core.Storage;
 
@@ -31,6 +32,7 @@ public static class CoreServices
         services.AddSingleton<MonitorScheduler>();
         services.AddSingleton<ServiceHealthService>();
         services.AddSingleton<QueryService>();
+        services.AddSingleton<ServiceMapService>();
 
         var registrations = new Dictionary<string, IReadOnlyList<Type>>(StringComparer.OrdinalIgnoreCase);
         var before = services.Count;
@@ -40,6 +42,8 @@ public static class CoreServices
         services.AddSingleton<IMonitorTask, ScopeAccessCheck>();
         services.AddSingleton<IMonitorTask, ProviderHealthCheck>();
         services.AddSingleton<IMonitorTask, PinnedQueriesCheck>();
+        services.AddSingleton<IMonitorTask, ServicesCheck>();
+        services.AddSingleton<IResourceLinkProvider, PortalResourceLinks>();
         registrations[PluginRegistry.CoreId] = services.Skip(before).Select(d => d.ServiceType).ToList();
 
         foreach (var plugin in plugins.Enabled)

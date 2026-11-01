@@ -1,0 +1,15 @@
+@* A link to a web page, opened in the user's browser rather than inside the app window. *@
+@using OpsDashboard.Core.Providers
+@inject IExternalLinks Links
+
+<a href="@Url" class="@Class" title="@(Title ?? $"Opens {Url} in your browser")" @onclick="() => Links.Open(Url)" @onclick:preventDefault @onclick:stopPropagation>@ChildContent</a>
+
+@code {
+    [Parameter, EditorRequired] public string Url { get; set; } = "";
+
+    [Parameter] public string? Title { get; set; }
+
+    [Parameter] public string? Class { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

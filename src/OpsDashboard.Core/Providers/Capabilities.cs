@@ -58,4 +58,7 @@ public interface IResourceInventoryProvider
         IReadOnlyList<CloudScope> scopes, ResourceQuery query, CancellationToken cancellationToken);
 
     string DescribeCommand(IReadOnlyList<CloudScope> scopes, ResourceQuery query);
+
+    /// <summary>The CLI command that shows one resource, for "see it yourself".</summary>
+    string? ShowCommand(CloudResource resource) => null;
 }

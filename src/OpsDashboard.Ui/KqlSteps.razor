@@ -42,7 +42,7 @@
                 @step.Meaning
                 @if (step.Doc is { } doc)
                 {
-                    <a href="@doc.Url" target="_blank" rel="noopener" class="od-small">@doc.Title</a>
+                    <ExternalLink Url="@doc.Url" Class="od-small">@doc.Title</ExternalLink>
                 }
             </div>
             @if (step.Terms.Count > 0)

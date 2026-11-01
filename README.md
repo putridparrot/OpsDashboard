@@ -30,6 +30,7 @@ under the local app-data folder (`%LOCALAPPDATA%` on Windows, `~/Library/Applica
 | `src/Plugins/OpsDashboard.Plugins.Inventory` | The cloud-neutral Resources page. |
 | `src/Plugins/OpsDashboard.Plugins.Kubernetes` | Kubernetes: problems, workloads, routes, Helm releases, events archive, workload pages with pod stories, live logs. |
 | `src/Plugins/OpsDashboard.Plugins.Queries` | The query library: save, run and pin queries (in any language a provider offers) to the Overview. |
+| `src/Plugins/OpsDashboard.Plugins.Services` | The services map: services, the calls between them and their health, from every cloud's application telemetry. |
 | `tests/*` | Unit tests for every rule and judgement (principle 8). |
 
 ## Phase 1: the app
@@ -161,3 +162,36 @@ with the functions and operators it uses (`ago()`, `=~`, `make_set()`, `join kin
 
 The explanations come from rules in `OpsDashboard.Core/Learning` (`CommandExplainer`, `KqlExplainer`), unit tested
 and offline, like the "Why?" rules. Unknown commands and operators are described generically rather than guessed at.
+
+## Services map
+
+**Services** draws every service that reports telemetry, the calls between them, and what they depend on (databases,
+storage, queues, caches, external APIs), left to right by call depth. Each service and call is **healthy**,
+**degraded**, **failing** or **silent**, judged by comparing the chosen window (15 minutes to 24 hours) with the one
+before it (`ServiceRules`, unit tested). Line colour shows health and thickness shows volume; failing or slow calls are
+labelled. Click a service for now-vs-before stats, the calls it makes and receives, its top operations and exceptions,
+a command to trace a failure end to end, and (for Kubernetes services) its workloads. Click a line for the same about
+the call, its failure codes and what to look at. The *Services* background check raises failing and silent services
+and failing or degraded calls as findings.
+
+It's one cloud-neutral map: each cloud plugin provides an `IServiceMapProvider` and the results are merged by service
+name, so a system spread across clouds shows as one. **Azure** reads `requests` and `dependencies` from every
+Application Insights resource in the environments. A call is matched to the service it reached through Application
+Insights' correlation ids, or else by host name (also across Application Insights resources). App Service and Function
+apps are recognised from Resource Graph, Kubernetes services from their pod names. **AWS** (X-Ray service graph) and
+**GCP** (Cloud Trace) plug into the same interface.
+
+*Telemetry read* lists each source and how much it had, and *Run it yourself* gives the exact queries, which helps
+when a map is empty or partial. *Show sample data* draws a made-up shop to show how it works; it's always labelled.
+
+## Resources: where to go next
+
+On the Resources page, click a resource's name for its details, tags, an Explain-able command to show it from the CLI,
+and links: to the cloud's own portal (opened in your browser; the small icon by the name goes there directly) and to
+app pages that show it, e.g. AKS clusters → Kubernetes, App Services → the services map, Log Analytics workspaces and
+Application Insights → a new query against them. The portal link is built in (`PortalLinks`) and works for any cloud from the resource's id: Azure resource ids open in the
+Azure portal, AWS ARNs through the AWS console's ARN deep link (including China and GovCloud), and GCP full resource
+names on the matching Google Cloud console page (VMs, GKE, Cloud Run, Functions, buckets, Cloud SQL, Pub/Sub; otherwise
+the project dashboard). The same link appears wherever a resource shows up: findings, Azure status, Kubernetes
+clusters, and the services map (the app and its Application Insights). Other links come from plugins through
+`IResourceLinkProvider`.

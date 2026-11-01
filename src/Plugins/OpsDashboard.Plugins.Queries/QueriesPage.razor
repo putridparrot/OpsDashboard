@@ -43,15 +43,29 @@ else
 {
     <div class="od-queries">
         <nav class="od-query-list" aria-label="Saved queries">
-            <div class="od-actions">
-                <FluentButton IconStart="@(new Icons.Regular.Size16.Add())" OnClick="New">New query</FluentButton>
-                <FluentButton Appearance="Appearance.Lightweight" OnClick="() => _examplesOpen = true">Examples…</FluentButton>
+            <div class="od-actions od-query-list-head">
+                <div>
+                    <FluentButton IconStart="@(new Icons.Regular.Size16.Add())" OnClick="New">New query</FluentButton>
+                    <FluentButton Appearance="Appearance.Lightweight" OnClick="() => _examplesOpen = true">Examples…</FluentButton>
+                </div>
+                @if (Queries.Saved.Count > 0)
+                {
+                    <FluentSearch @bind-Value="_search" @bind-Value:after="StateHasChanged" Immediate="true" ImmediateDelay="150"
+                                  Placeholder="Search name, category, description or query" aria-label="Search saved queries" Style="width: 100%;" />
+                }
             </div>
             @if (Queries.Saved.Count == 0)
             {
                 <p class="od-muted od-small">No saved queries yet. Start from the examples, or write your own.</p>
             }
-            @foreach (var group in Queries.Saved.GroupBy(x => string.IsNullOrWhiteSpace(x.Category) ? "Other" : x.Category).OrderBy(g => g.Key == "Other").ThenBy(g => g.Key))
+            else if (!Matching.Any())
+            {
+                <p class="od-muted od-small">
+                    No saved query matches "@_search".
+                    <button type="button" class="od-link" @onclick="() => _search = null">Clear the search</button>
+                </p>
+            }
+            @foreach (var group in Matching.GroupBy(x => string.IsNullOrWhiteSpace(x.Category) ? "Other" : x.Category).OrderBy(g => g.Key == "Other").ThenBy(g => g.Key))
             {
                 <div class="od-label">@group.Key</div>
                 <ul>
@@ -60,7 +74,13 @@ else
                         var alert = Queries.Latest(saved.Id)?.Alert;
                         <li>
                             <a class="@(saved.Id == _draft?.Id ? "on" : "")" href="queries?id=@saved.Id" title="@saved.Description">
-                                <span>@(string.IsNullOrWhiteSpace(saved.Name) ? "(untitled)" : saved.Name)</span>
+                                <span>
+                                    @(string.IsNullOrWhiteSpace(saved.Name) ? "(untitled)" : saved.Name)
+                                    @if (saved.Id == _draft?.Id && IsDirty)
+                                    {
+                                        <span class="od-dirty" title="Unsaved changes" aria-label="unsaved changes">*</span>
+                                    }
+                                </span>
                                 @if (alert is { } severity)
                                 {
                                     <SeverityBadge Severity="severity" />
@@ -181,7 +201,8 @@ else
                 <div class="od-actions">
                     <FluentButton Appearance="Appearance.Accent" Loading="_running" Disabled="string.IsNullOrWhiteSpace(q.Text)" OnClick="RunAsync"
                                   Title="Ctrl+Enter">Run</FluentButton>
-                    <FluentButton Disabled="!IsDirty || string.IsNullOrWhiteSpace(q.Name)" OnClick="Save">Save</FluentButton>
+                    <FluentButton Disabled="!IsDirty || string.IsNullOrWhiteSpace(q.Name)" OnClick="Save"
+                                  Title="@(IsDirty && IsSaved ? "Save your changes" : "Save")">Save@(IsDirty && IsSaved ? "*" : "")</FluentButton>
                     @if (IsSaved)
                     {
                         <FluentButton Appearance="Appearance.Lightweight" OnClick="SaveAsNew">Save as new</FluentButton>
@@ -191,10 +212,6 @@ else
                                   Disabled="string.IsNullOrWhiteSpace(q.Text)" OnClick="() => _explainQuery = !_explainQuery">
                         @(_explainQuery ? "Hide explanation" : "Explain query")
                     </FluentButton>
-                    @if (IsDirty && IsSaved)
-                    {
-                        <span class="od-muted od-small">Unsaved changes</span>
-                    }
                 </div>
 
                 @if (_explainQuery && !string.IsNullOrWhiteSpace(q.Text))
@@ -279,7 +296,26 @@ else
 
     [SupplyParameterFromQuery(Name = "id")] public Guid? Id { get; set; }
 
+    /// <summary>Start a new query against this resource (from the Resources page).</summary>
+    [SupplyParameterFromQuery(Name = "target")] public string? TargetParameter { get; set; }
+
+    [SupplyParameterFromQuery(Name = "name")] public string? NameParameter { get; set; }
+
     private bool _examplesOpen;
+    private string? _search;
+
+    /// <summary>Saved queries matching every word of the search, in any of name, category, description or text.</summary>
+    private IEnumerable<SavedQuery> Matching
+    {
+        get
+        {
+            var words = (_search ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return words.Length == 0
+                ? Queries.Saved
+                : Queries.Saved.Where(q => words.All(w =>
+                    $"{q.Name} {q.Category} {q.Description} {q.Text} {q.TargetName}".Contains(w, StringComparison.OrdinalIgnoreCase)));
+        }
+    }
     private bool _explainQuery;
     private SavedQuery? _draft;
     private string _savedJson = "";
@@ -311,12 +347,35 @@ else
 
     protected override void OnParametersSet()
     {
+        if (TargetParameter is { Length: > 0 } target && _draft?.TargetId != target)
+        {
+            NewFor(target, NameParameter);
+            return;
+        }
         if (_draft?.Id == Id && _draft is not null)
             return;
         if (Id is { } id && Queries.Find(id) is { } saved)
             Edit(saved);
         else if (_draft is null)
             New();
+    }
+
+    /// <summary>A new query against a workspace or Application Insights resource (from the Resources page).</summary>
+    private void NewFor(string targetId, string? name)
+    {
+        var kind = Queries.Kinds.FirstOrDefault(k => k.NeedsTarget) ?? Queries.Kinds.FirstOrDefault();
+        var appInsights = targetId.Contains("/microsoft.insights/components/", StringComparison.OrdinalIgnoreCase);
+        _draft = new SavedQuery
+        {
+            Provider = kind?.Provider ?? "",
+            Kind = kind?.Kind ?? "",
+            TargetId = targetId,
+            TargetName = name is null ? null : $"{name} ({(appInsights ? "Application Insights" : "Log Analytics")})",
+            Name = name is null ? "" : $"Query {name}",
+            Text = appInsights ? "requests\n| summarize requests = count(), failed = countif(success == false) by bin(timestamp, 1h)\n| order by timestamp asc" : kind?.Example ?? "",
+        };
+        _savedJson = "";
+        _targets = [];
     }
 
     private void Edit(SavedQuery saved)

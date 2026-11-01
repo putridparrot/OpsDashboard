@@ -36,6 +36,7 @@ public sealed class AppStartup : IAsyncDisposable
         services.AddLogging();
         services.AddFluentUIComponents();
         services.AddSingleton(host);
+        services.AddSingleton<Core.Providers.IExternalLinks, ExternalLinks>();
         services.AddSingleton<ProblemNotifier>();
         services.AddOpsDashboardCore(Database, Plugins);
     }

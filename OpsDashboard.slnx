@@ -11,6 +11,7 @@
     <Project Path="src/Plugins/OpsDashboard.Plugins.Inventory/OpsDashboard.Plugins.Inventory.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Kubernetes/OpsDashboard.Plugins.Kubernetes.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Queries/OpsDashboard.Plugins.Queries.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Services/OpsDashboard.Plugins.Services.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/OpsDashboard.Core.Tests/OpsDashboard.Core.Tests.csproj" />

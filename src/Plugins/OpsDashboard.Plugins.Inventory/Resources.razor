@@ -52,7 +52,17 @@
     {
         <FluentDataGrid Items="@result.Resources.AsQueryable()" ItemKey="@(r => r.Id)" Pagination="@_pagination"
                         ResizableColumns="true" GridTemplateColumns="2fr 2fr 1fr 1.5fr 1fr 1fr 1.5fr">
-            <PropertyColumn Property="@(r => r.Name)" Sortable="true" Title="Name" />
+            <TemplateColumn Title="Name" Sortable="true" SortBy="@ByName">
+                <span class="od-resource-name">
+                    <button type="button" class="od-link" title="Details, and where to open it" @onclick="() => Open(context)">@context.Name</button>
+                    @if (LinksFor(context).FirstOrDefault(l => l.External) is { } portal)
+                    {
+                        <ExternalLink Url="@portal.Url" Title="@portal.Title" Class="od-icon-link">
+                            <FluentIcon Value="@(new Icons.Regular.Size16.Open())" Width="14px" />
+                        </ExternalLink>
+                    }
+                </span>
+            </TemplateColumn>
             <PropertyColumn Property="@(r => r.Type)" Sortable="true" Title="Type" />
             <PropertyColumn Property="@(r => r.Location)" Sortable="true" Title="Location" />
             <PropertyColumn Property="@(r => r.Group)" Sortable="true" Title="Group" />
@@ -68,8 +78,82 @@
     }
 }
 
+<Flyout @bind-Open="_detailOpen" Title="@(_detail?.Name ?? "")">
+    @if (_detail is { } r)
+    {
+        <dl class="od-facts">
+            <dt>Type</dt><dd>@r.Type</dd>
+            <dt>Location</dt><dd>@r.Location</dd>
+            <dt>Group</dt><dd>@r.Group</dd>
+            <dt>Scope</dt><dd>@r.ScopeId</dd>
+            <dt>Environment</dt><dd>@r.EnvironmentName</dd>
+            <dt>Source</dt><dd><ProviderTag Provider="@r.Provider" Source="@r.Source" /> @r.Source</dd>
+            <dt>Id</dt><dd><code class="od-small">@r.Id</code></dd>
+        </dl>
+        @if (r.Tags.Count > 0)
+        {
+            <section>
+                <h3>Tags</h3>
+                <dl class="od-facts">
+                    @foreach (var tag in r.Tags.OrderBy(t => t.Key))
+                    {
+                        <dt>@tag.Key</dt><dd>@tag.Value</dd>
+                    }
+                </dl>
+            </section>
+        }
+        var links = LinksFor(r).ToList();
+        @if (links.Count > 0)
+        {
+            <section>
+                <h3>Go to</h3>
+                <ul class="od-list">
+                    @foreach (var link in links)
+                    {
+                        <li>
+                            @if (link.External)
+                            {
+                                <ExternalLink Url="@link.Url">@link.Title <FluentIcon Value="@(new Icons.Regular.Size16.Open())" Width="12px" /></ExternalLink>
+                            }
+                            else
+                            {
+                                <a href="@link.Url">@link.Title</a>
+                            }
+                        </li>
+                    }
+                </ul>
+            </section>
+        }
+        @if (Providers.FirstOrDefault(p => p.Provider == r.Provider)?.ShowCommand(r) is { } command)
+        {
+            <section>
+                <h3>See it yourself</h3>
+                <CommandBlock Command="@command" />
+            </section>
+        }
+    }
+</Flyout>
+
 @code {
     private const int Max = 1000;
+
+    [Inject] private IEnumerable<IResourceLinkProvider> LinkProviders { get; set; } = default!;
+
+    [Inject] private IEnumerable<IResourceInventoryProvider> Providers { get; set; } = default!;
+
+    private static readonly GridSort<CloudResource> ByName = GridSort<CloudResource>.ByAscending(r => r.Name);
+
+    private CloudResource? _detail;
+    private bool _detailOpen;
+
+    private IEnumerable<ResourceLink> LinksFor(CloudResource resource) =>
+        LinkProviders.SelectMany(p => p.LinksFor(resource)).OrderBy(l => !l.External);
+
+    private void Open(CloudResource resource)
+    {
+        _detail = resource;
+        _detailOpen = true;
+    }
 
     private sealed class SearchState
     {

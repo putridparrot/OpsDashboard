@@ -11,6 +11,8 @@ public sealed class AzureResourceInventory(ResourceGraphClient graph, AzureScope
 
     public string DescribeCommand(IReadOnlyList<CloudScope> scopes, ResourceQuery query) => ResourceGraph.Command(scopes, query);
 
+    public string? ShowCommand(CloudResource resource) => $"az resource show --ids {resource.Id} -o jsonc";
+
     public async Task<ProviderResult<IReadOnlyList<CloudResource>>> ListResourcesAsync(
         IReadOnlyList<CloudScope> scopes, ResourceQuery query, CancellationToken cancellationToken)
     {

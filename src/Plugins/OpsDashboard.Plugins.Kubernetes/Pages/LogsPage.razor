@@ -21,14 +21,12 @@
     </SeeItYourself>
 </PageHeader>
 
-<form class="od-toolbar" @onsubmit="StartAsync">
-    <FluentTextField @bind-Value="_state.Match" Placeholder="Pod name contains…" list="od-log-suggestions" Style="min-width: 20rem;" aria-label="Pod name contains" />
-    <datalist id="od-log-suggestions">
-        @foreach (var name in _suggestions)
-        {
-            <option value="@name"></option>
-        }
-    </datalist>
+<div class="od-toolbar">
+    <div class="od-log-match">
+        <AutoComplete @bind-Value="_state.Match" Items="_targets.Suggestions" Label="Pod name contains" OnSubmit="StartAsync"
+                      Placeholder="@(_loadingTargets ? "Pod name contains… (loading suggestions)" : "Pod name contains… (type or pick a workload / pod)")" />
+        <span class="od-muted od-small">@_targets.Describe(_state.Match)</span>
+    </div>
     <FluentCheckbox @bind-Value="_state.OnlyNew" Label="Only new lines from now" />
     @if (Streamer.Running)
     {
@@ -36,9 +34,11 @@
     }
     else
     {
-        <FluentButton Type="ButtonType.Submit" Appearance="Appearance.Accent" Disabled="string.IsNullOrWhiteSpace(_state.Match)">Follow</FluentButton>
+        <FluentButton Appearance="Appearance.Accent" Disabled="string.IsNullOrWhiteSpace(_state.Match)" OnClick="StartAsync">Follow</FluentButton>
     }
-</form>
+    <FluentButton Appearance="Appearance.Lightweight" IconStart="@(new Icons.Regular.Size16.ArrowClockwise())" Loading="_loadingTargets"
+                  Title="Reload the workload and pod suggestions" OnClick="LoadTargetsAsync" />
+</div>
 
 <BlindSpotList Items="Streamer.Problems" />
 
@@ -116,7 +116,8 @@
     }
 
     private LogsState _state = default!;
-    private IReadOnlyList<string> _suggestions = [];
+    private LogTargets _targets = LogTargets.Empty;
+    private bool _loadingTargets;
     private IReadOnlyList<LogLine> _shown = [];
     private string? _lineFilter;
     private bool _paused;
@@ -128,19 +129,24 @@
     {
         _state = Cache.State<LogsState>("kubernetes-logs");
         _ = PollAsync();
-        _ = LoadSuggestionsAsync();
+        _ = LoadTargetsAsync();
     }
 
-    private async Task LoadSuggestionsAsync()
+    /// <summary>Workloads and running pods to suggest (and count matches against).</summary>
+    private async Task LoadTargetsAsync()
     {
+        _loadingTargets = true;
+        await InvokeAsync(StateHasChanged);
         try
         {
-            _suggestions = await Streamer.SuggestionsAsync(Settings.SelectedEnvironments(), _leaving.Token);
-            await InvokeAsync(StateHasChanged);
+            _targets = await Streamer.TargetsAsync(Settings.SelectedEnvironments(), _leaving.Token);
         }
         catch (OperationCanceledException)
         {
+            return;
         }
+        _loadingTargets = false;
+        await InvokeAsync(StateHasChanged);
     }
 
     private Task StartAsync() =>

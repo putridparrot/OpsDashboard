@@ -17,6 +17,7 @@
     <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Inventory\OpsDashboard.Plugins.Inventory.csproj" />
     <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Kubernetes\OpsDashboard.Plugins.Kubernetes.csproj" />
     <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Queries\OpsDashboard.Plugins.Queries.csproj" />
+    <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Services\OpsDashboard.Plugins.Services.csproj" />
   </ItemGroup>
 
   <ItemGroup>

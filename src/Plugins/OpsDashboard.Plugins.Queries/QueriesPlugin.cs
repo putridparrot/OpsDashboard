@@ -19,8 +19,11 @@ public sealed class QueriesPlugin : IOpsPlugin
 
     public IReadOnlyList<NavItem> NavItems { get; } = [new("Queries", "queries", "DocumentSearch", 70)];
 
-    public void ConfigureServices(IServiceCollection services) =>
+    public void ConfigureServices(IServiceCollection services)
+    {
         services.AddSingleton<IOverviewContributor, PinnedQueries>();
+        services.AddSingleton<Core.Providers.IResourceLinkProvider, QueryResourceLinks>();
+    }
 }
 
 /// <summary>Puts each pinned query on the Overview, coloured by its alert.</summary>

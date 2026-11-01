@@ -85,7 +85,7 @@
                     @foreach (var r in health.Resources.OrderBy(r => r.State == "Unavailable" ? 0 : 1).ThenBy(r => r.Name))
                     {
                         <tr>
-                            <td>@r.Name <span class="od-muted od-small">@r.ResourceType</span></td>
+                            <td>@r.Name <PortalLink Provider="@r.Provider" ResourceId="@r.ResourceId" /> <span class="od-muted od-small">@r.ResourceType</span></td>
                             <td class="@(r.State == "Unavailable" ? "od-bad" : "od-warn")">@r.State</td>
                             <td class="od-small">@r.Summary @(r.Reason is { Length: > 0 } reason ? $"({reason})" : "")</td>
                             <td class="od-muted">@(r.Since is { } since ? TimeText.Ago(since, Now) : "")</td>

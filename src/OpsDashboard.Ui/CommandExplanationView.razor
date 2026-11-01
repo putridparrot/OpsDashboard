@@ -40,7 +40,7 @@
             Docs:
             @foreach (var link in Explanation.Links)
             {
-                <a href="@link.Url" target="_blank" rel="noopener">@link.Title</a>
+                <ExternalLink Url="@link.Url">@link.Title</ExternalLink>
             }
         </p>
     }

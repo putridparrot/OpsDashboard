@@ -59,3 +59,19 @@ public sealed class ResourceInventoryServiceTests
         Assert.Equal("core.forbidden", ex.Explanation.RuleId);
     }
 }
+
+public sealed class ResourceInventoryKnownProviderTests
+{
+    [Fact]
+    public async Task Providers_a_plugin_knows_but_does_not_inventory_are_skipped_quietly()
+    {
+        var discovery = new FakeDiscovery("kubeconfig", _ => []);
+        var service = new ResourceInventoryService([], new OpsDashboard.Core.Explanations.ExplanationEngine([]), [discovery]);
+
+        var result = await service.SearchAsync([Fixtures.Env("local", Fixtures.Scope("docker-desktop", provider: "kubeconfig"))],
+            new OpsDashboard.Core.Providers.ResourceQuery(), TestContext.Current.CancellationToken);
+
+        Assert.Empty(result.BlindSpots);
+        Assert.Empty(result.Resources);
+    }
+}

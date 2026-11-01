@@ -64,7 +64,7 @@
                     @foreach (var c in view.Clusters)
                     {
                         <tr>
-                            <td><ProviderTag Provider="@c.Cluster.Provider" Source="@c.Cluster.Source" /> @c.Cluster.Name</td>
+                            <td><ProviderTag Provider="@c.Cluster.Provider" Source="@c.Cluster.Source" /> @c.Cluster.Name <PortalLink Provider="@c.Cluster.Provider" ResourceId="@c.Cluster.Id" /></td>
                             <td>@c.Cluster.EnvironmentName</td>
                             <td>@c.Cluster.Version</td>
                             <td>
@@ -293,6 +293,9 @@
 @code {
     [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
 
+    /// <summary>Pre-fills the workloads filter, e.g. from the Services map.</summary>
+    [SupplyParameterFromQuery(Name = "q")] public string? Filter { get; set; }
+
     private PageData<KubeOverview> _data = default!;
     private readonly CancellationTokenSource _leaving = new();
     private string? _workloadFilter;
@@ -310,6 +313,7 @@
     protected override async Task OnInitializedAsync()
     {
         Settings.Changed += OnSettingsChanged;
+        _workloadFilter = Filter;
         await LoadAsync();
     }
 

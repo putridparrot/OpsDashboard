@@ -1,0 +1,164 @@
+@* The services map: nodes coloured by health, lines by the health of the calls (thicker = more calls). *@
+
+<div class="od-map-scroll">
+    <svg class="od-map" viewBox="0 0 @F(_layout.Width) @F(_layout.Height)" width="@F(_layout.Width)" height="@F(_layout.Height)"
+         role="group" aria-label="Service map">
+        <defs>
+            @foreach (var health in Enum.GetValues<ServiceHealth>())
+            {
+                <marker id="od-arrow-@Css(health)" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z" class="od-arrow od-h-@Css(health)" />
+                </marker>
+            }
+        </defs>
+
+        @foreach (var placed in _layout.Edges)
+        {
+            var edge = placed.Edge;
+            var verdict = ServiceRules.Judge(edge);
+            var label = EdgeLabel(edge, verdict);
+            <g class="od-edge od-h-@Css(verdict.Health) @(Dim(edge) ? "dim" : "") @(Selected == edge.Id ? "selected" : "")"
+               @onclick="() => OnSelect.InvokeAsync(edge.Id)" @key="edge.Id">
+                <title>@Name(edge.From) → @Name(edge.To): @edge.Type</title>
+                <path class="hit" d="@placed.Path" />
+                <path class="line" d="@placed.Path" stroke-width="@F(Width(edge))" marker-end="url(#od-arrow-@Css(verdict.Health))" />
+                @if (label.Length > 0)
+                {
+                    var w = label.Length * 6.3 + 12;
+                    <g transform="translate(@F(placed.LabelX - w / 2) @F(placed.LabelY - 10))">
+                        <rect class="label-bg" width="@F(w)" height="18" rx="9" />
+                        <text x="@F(w / 2)" y="13" text-anchor="middle">@label</text>
+                    </g>
+                }
+            </g>
+        }
+
+        @foreach (var placed in _layout.Nodes)
+        {
+            var node = placed.Node;
+            var verdict = ServiceRules.Judge(node);
+            var health = node.Kind == ServiceKind.Service ? verdict.Health : DependencyHealth(node);
+            <g class="od-node od-h-@Css(health) od-k-@node.Kind.ToString().ToLowerInvariant() @(DimNode(node) ? "dim" : "") @(Selected == node.Id ? "selected" : "")"
+               transform="translate(@F(placed.X) @F(placed.Y))" @onclick="() => OnSelect.InvokeAsync(node.Id)" @key="node.Id"
+               tabindex="0" role="button" aria-label="@($"{node.Name}: {health}")" @onkeydown="e => KeyAsync(e, node.Id)">
+                <title>@node.Name</title>
+                <rect width="@F(placed.Width)" height="@F(placed.Height)" rx="8" />
+                <rect class="band" width="5" height="@F(placed.Height)" rx="2" />
+                <text x="16" y="23" class="name">@Truncate(node.Name, 26)</text>
+                <text x="16" y="42" class="meta">@Meta(node)</text>
+                <text x="16" y="61" class="stats">@(node.Kind == ServiceKind.Service ? Stats(node) : KindLabel(node.Kind))</text>
+            </g>
+        }
+    </svg>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ServiceMap Map { get; set; } = default!;
+
+    [Parameter] public string? Selected { get; set; }
+
+    [Parameter] public EventCallback<string> OnSelect { get; set; }
+
+    private MapLayout _layout = new([], [], 0, 0);
+    private ServiceMap? _laidOut;
+    private Dictionary<string, ServiceNode> _nodes = [];
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_laidOut, Map))
+            return;
+        _laidOut = Map;
+        _layout = ServiceLayout.Compute(Map);
+        _nodes = Map.Nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private string Name(string id) => _nodes.TryGetValue(id, out var n) ? n.Name : id;
+
+    /// <summary>A dependency (database, queue…) is as healthy as the calls made to it.</summary>
+    private ServiceHealth DependencyHealth(ServiceNode node)
+    {
+        var calls = Map.Edges.Where(e => e.To.Equals(node.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (calls.Count == 0)
+            return ServiceHealth.Idle;
+        return ServiceRules.Judge(calls.Select(e => e.Now).Aggregate(ServiceMapMerge.Add), calls.Select(e => e.Before).Aggregate(ServiceMapMerge.Add)).Health;
+    }
+
+    private bool Dim(ServiceEdge edge)
+    {
+        if (Selected is null)
+            return false;
+        if (Map.Edges.Any(e => e.Id == Selected))
+            return edge.Id != Selected;
+        return !edge.From.Equals(Selected, StringComparison.OrdinalIgnoreCase) && !edge.To.Equals(Selected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool DimNode(ServiceNode node)
+    {
+        if (Selected is null || node.Id.Equals(Selected, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (Map.Edges.FirstOrDefault(e => e.Id == Selected) is { } edge)
+            return !node.Id.Equals(edge.From, StringComparison.OrdinalIgnoreCase) && !node.Id.Equals(edge.To, StringComparison.OrdinalIgnoreCase);
+        return !Map.Edges.Any(e => e.From.Equals(Selected, StringComparison.OrdinalIgnoreCase) && e.To.Equals(node.Id, StringComparison.OrdinalIgnoreCase)
+                                   || e.To.Equals(Selected, StringComparison.OrdinalIgnoreCase) && e.From.Equals(node.Id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private string Meta(ServiceNode node)
+    {
+        var parts = new List<string>();
+        if (node.Kind == ServiceKind.Service)
+        {
+            if (node.Host is not null)
+                parts.Add(node.Host);
+            if (node.Instances > 1)
+                parts.Add($"{node.Instances} instances");
+            if (node.Provider is not ("azure" or "sample"))
+                parts.Add(node.Provider.ToUpperInvariant());
+        }
+        else
+        {
+            parts.Add(node.Host ?? KindLabel(node.Kind));
+        }
+        return string.Join(" · ", parts);
+    }
+
+    private string Stats(ServiceNode node) =>
+        node.Now.Count == 0
+            ? node.Before.Count > 0 ? "no traffic now" : "no traffic"
+            : $"{ServiceRules.PerMinute(node.Now.Count, Map.Window)} · {ServiceRules.Percent(node.Now.FailureRate)} fail · p95 {ServiceRules.Duration(node.Now.P95Ms ?? 0)}";
+
+    /// <summary>Problems are labelled; healthy calls just show their speed.</summary>
+    private static string EdgeLabel(ServiceEdge edge, Verdict verdict) => verdict.Health switch
+    {
+        ServiceHealth.Failing => $"{ServiceRules.Percent(edge.Now.FailureRate)} fail",
+        ServiceHealth.Degraded when edge.Now.FailureRate >= ServiceRules.DegradedRate && edge.Now.Failures >= ServiceRules.MinimumFailures => $"{ServiceRules.Percent(edge.Now.FailureRate)} fail",
+        ServiceHealth.Degraded => $"p95 {ServiceRules.Duration(edge.Now.P95Ms ?? 0)}",
+        ServiceHealth.Silent => "stopped",
+        _ when edge.Now.P95Ms is { } p95 => ServiceRules.Duration(p95),
+        _ => "",
+    };
+
+    /// <summary>1 px for a trickle up to about 3 px for very busy calls.</summary>
+    private double Width(ServiceEdge edge) => 1 + Math.Min(2, Math.Log10(Math.Max(edge.Now.Count, edge.Before.Count) + 1) * 0.45);
+
+    private static string KindLabel(ServiceKind kind) => kind switch
+    {
+        ServiceKind.Database => "database",
+        ServiceKind.Storage => "storage",
+        ServiceKind.Messaging => "messaging",
+        ServiceKind.Cache => "cache",
+        ServiceKind.External => "external",
+        _ => "service",
+    };
+
+    private async Task KeyAsync(KeyboardEventArgs e, string id)
+    {
+        if (e.Key is "Enter" or " ")
+            await OnSelect.InvokeAsync(id);
+    }
+
+    private static string Css(ServiceHealth health) => health.ToString().ToLowerInvariant();
+
+    private static string Truncate(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
+
+    private static string F(double v) => v.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+}
