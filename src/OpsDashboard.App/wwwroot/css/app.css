@@ -123,6 +123,8 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-tile.zero .od-tile-count { color: var(--od-muted); }
 
 .od-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 24px; }
+.od-problem { margin: 6px 0; }
+.od-problem .od-why { margin-left: 0; }
 .od-list { list-style: none; padding: 0; margin: 0; }
 .od-list li { display: flex; gap: 8px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--od-border); }
 
@@ -346,3 +348,8 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-ac-value mark { background: color-mix(in srgb, var(--od-accent) 28%, transparent); color: inherit; border-radius: 2px; }
 .od-ac-detail { flex: 0 0 auto; font-size: 11px; color: var(--od-muted); white-space: nowrap; }
 .od-log-match { display: flex; flex-direction: column; gap: 2px; }
+
+/* Command blocks: Explain and Copy sit in the top-right corner; long commands wrap down the left. */
+.od-command { align-items: flex-start; padding: 2px 2px 2px 10px; }
+.od-command code { padding: 6px 0; line-height: 1.5; }
+.od-command-actions { flex: 0 0 auto; display: inline-flex; gap: 2px; align-self: flex-start; }

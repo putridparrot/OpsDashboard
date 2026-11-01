@@ -3,7 +3,7 @@ using System.Text;
 namespace OpsDashboard.Core.Learning;
 
 /// <summary>
-/// Explains the CLI commands the app shows (<c>az</c>, <c>kubectl</c>, <c>kubelogin</c>, <c>helm</c>) piece by piece,
+/// Explains the CLI commands the app shows (<c>az</c>, <c>kubectl</c>, <c>kubelogin</c>, <c>helm</c>, <c>redis-cli</c>) piece by piece,
 /// including the KQL they run and any <c>$( … )</c> or <c>&amp;&amp;</c> parts. Rule-based and offline.
 /// </summary>
 public static class CommandExplainer
@@ -36,6 +36,7 @@ public static class CommandExplainer
             "kubectl" => Kubectl(tokens),
             "kubelogin" => Kubelogin(tokens),
             "helm" => Helm(tokens),
+            "redis-cli" => RedisCli(tokens),
             _ => new CommandExplanation($"Runs {tokens[0]}.", tokens.Skip(1).Select(t => new CommandPart(t, "argument")).ToList()),
         };
     }
@@ -65,6 +66,15 @@ public static class CommandExplainer
         ["monitor app-insights query"] = new("Runs a KQL query against an Application Insights resource.", "monitor/app-insights#az-monitor-app-insights-query",
             "Needs the Application Insights extension once: az extension add --name application-insights"),
         ["rest"] = new("Calls an Azure REST API directly, using your sign-in.", "reference-index#az-rest"),
+        ["redis show"] = new("Shows an Azure Cache for Redis: tier, version, ports, TLS, network access and settings such as the eviction policy.", "redis#az-redis-show",
+            "Access keys aren't included; reading them needs more than Reader."),
+        ["redis list"] = new("Lists the Azure Cache for Redis instances in a subscription or resource group.", "redis#az-redis-list"),
+        ["redisenterprise show"] = new("Shows an Azure Managed Redis (or Redis Enterprise) cluster and its databases.", "redisenterprise#az-redisenterprise-show",
+            "Needs the redisenterprise extension once: az extension add --name redisenterprise"),
+        ["signalr show"] = new("Shows an Azure SignalR Service: tier, units, service mode, network access and upstream settings.", "signalr#az-signalr-show"),
+        ["signalr list"] = new("Lists the Azure SignalR Services in a subscription or resource group.", "signalr#az-signalr-list"),
+        ["monitor metrics list"] = new("Reads a resource's Azure Monitor metrics (numbers sampled every minute or so) over a time range.", "monitor/metrics#az-monitor-metrics-list",
+            "Use az monitor metrics list-definitions --resource <id> to see every metric a resource has."),
     };
 
     private static readonly Dictionary<string, string> AzFlags = new(StringComparer.Ordinal)
@@ -89,6 +99,12 @@ public static class CommandExplainer
         ["--tenant"] = "which Entra ID tenant to sign in to", ["-t"] = "which Entra ID tenant to sign in to",
         ["--scope"] = "what the sign-in token is for (here Azure Resource Manager, so MFA is asked for it)",
         ["--method"] = "the HTTP method", ["--url"] = "the API address", ["--body"] = "the request body (JSON)",
+        ["--cluster-name"] = "the Managed Redis cluster's name",
+        ["--resource"] = "the full Azure resource id to read metrics for",
+        ["--metric"] = "which metrics (space-separated names)", ["--metrics"] = "which metrics (space-separated names)",
+        ["--interval"] = "the time grain: one value per this period (ISO 8601, e.g. PT5M = 5 minutes)",
+        ["--aggregation"] = "how values in each grain are combined: Average, Maximum, Total…",
+        ["--filter"] = "split or filter by a dimension, e.g. ConnectionCloseCategory eq '*'",
     };
 
     private static readonly HashSet<string> AzSwitches = ["--all", "--only-show-errors", "--debug", "--verbose", "--overwrite-existing", "--admin"];
@@ -314,6 +330,65 @@ public static class CommandExplainer
         {
             Links = [new DocLink("helm", "https://helm.sh/docs/helm/")],
         };
+
+    // ---- redis-cli ---------------------------------------------------------------------------------------------------
+
+    private static readonly Dictionary<string, string> RedisCommands = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["INFO"] = "server facts: version, memory, clients, hits and misses, replication, keys per database",
+        ["SLOWLOG"] = "the slow-command log (GET n: the latest n entries, with how long each took in microseconds)",
+        ["CLIENT"] = "connected clients (LIST: one line per connection, with its address, name, age and last command)",
+        ["LATENCY"] = "latency spikes Redis noticed (LATEST: the latest and worst per event)",
+        ["PUBSUB"] = "pub/sub channels (CHANNELS: names; NUMSUB: subscribers per channel). A SignalR Redis backplane shows here",
+        ["PING"] = "checks the connection: Redis answers PONG",
+        ["DBSIZE"] = "how many keys the database holds",
+        ["MEMORY"] = "memory use (USAGE key: bytes used by one key)",
+        ["CONFIG"] = "server settings (GET name: read one; managed services often block this)",
+    };
+
+    private static CommandExplanation RedisCli(IReadOnlyList<string> tokens)
+    {
+        var parts = new List<CommandPart> { new("redis-cli", "the Redis command-line client") };
+        var i = 1;
+        while (i < tokens.Count && tokens[i].StartsWith('-'))
+        {
+            var flag = tokens[i];
+            var (meaning, takesValue) = flag switch
+            {
+                "-h" => ("the Redis host", true),
+                "-p" => ("the port (Azure Cache for Redis: 6380 with TLS; Azure Managed Redis: 10000)", true),
+                "--tls" => ("connect with TLS (encrypted)", false),
+                "--user" => ("the ACL user to sign in as (\"default\" unless ACLs are used)", true),
+                "--askpass" => ("ask for the password at a prompt, so it isn't saved in your shell history", false),
+                "-a" => ("the password on the command line: avoid, it ends up in your shell history", true),
+                "--scan" => ("list keys with SCAN, a batch at a time, without blocking the server (unlike KEYS)", false),
+                "--count" => ("how many keys SCAN looks at per batch", true),
+                "--pattern" => ("only keys matching this glob, e.g. session:*", true),
+                "--bigkeys" => ("sample keys to find the biggest of each type", false),
+                "--latency" => ("measure round-trip time continuously", false),
+                _ => ("an option", false),
+            };
+            parts.Add(new CommandPart(takesValue && i + 1 < tokens.Count ? $"{flag} {tokens[i + 1]}" : flag, meaning));
+            i += takesValue ? 2 : 1;
+        }
+
+        var rest = tokens.Skip(i).ToList();
+        if (rest.Count > 0)
+        {
+            var pipe = rest.IndexOf("|");
+            var command = pipe < 0 ? rest : rest.Take(pipe).ToList();
+            if (command.Count > 0)
+                parts.Add(new CommandPart(string.Join(' ', command), RedisCommands.GetValueOrDefault(command[0], "a Redis command")));
+            if (pipe >= 0)
+                parts.Add(new CommandPart(string.Join(' ', rest.Skip(pipe)), "passes the output to another program (e.g. head -1000 keeps the first 1000 lines)"));
+        }
+
+        return new CommandExplanation("Connects to a Redis server and runs one command (or a built-in tool such as --scan).", parts)
+        {
+            Notes = ["The commands this app shows only read: none of them change data or settings."],
+            Links = [new DocLink("redis-cli", "https://redis.io/docs/latest/develop/tools/cli/")],
+        };
+    }
 
     // ---- Tokenising --------------------------------------------------------------------------------------------------
 

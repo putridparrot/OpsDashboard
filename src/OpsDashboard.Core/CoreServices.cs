@@ -33,6 +33,7 @@ public static class CoreServices
         services.AddSingleton<ServiceHealthService>();
         services.AddSingleton<QueryService>();
         services.AddSingleton<ServiceMapService>();
+        services.AddSingleton<Managed.ManagedServicesService>();
 
         var registrations = new Dictionary<string, IReadOnlyList<Type>>(StringComparer.OrdinalIgnoreCase);
         var before = services.Count;
@@ -43,6 +44,7 @@ public static class CoreServices
         services.AddSingleton<IMonitorTask, ProviderHealthCheck>();
         services.AddSingleton<IMonitorTask, PinnedQueriesCheck>();
         services.AddSingleton<IMonitorTask, ServicesCheck>();
+        services.AddSingleton<IMonitorTask, Managed.ManagedServicesCheck>();
         services.AddSingleton<IResourceLinkProvider, PortalResourceLinks>();
         registrations[PluginRegistry.CoreId] = services.Skip(before).Select(d => d.ServiceType).ToList();
 

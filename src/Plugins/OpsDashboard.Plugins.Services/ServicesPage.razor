@@ -3,6 +3,7 @@
 @inject PageCache Cache
 @inject SettingsService Settings
 @inject ServiceMapService Services
+@inject OpsDashboard.Core.Plugins.PluginCatalog Plugins
 @inject ExplanationEngine Explanations
 @inject TimeProvider Time
 
@@ -137,6 +138,10 @@ else
             @if (node.ResourceId is { Length: > 0 } resourceId)
             {
                 <dt>Resource</dt><dd><PortalLink Provider="@node.Provider" ResourceId="@resourceId" ShowText="true" /></dd>
+            }
+            @if (node.Kind == ServiceKind.Cache && Plugins.NavItems.Any(n => n.Href == "redis"))
+            {
+                <dt>Cache</dt><dd><a href="@($"redis?find={Uri.EscapeDataString(node.Name)}")">Open on the Redis page</a></dd>
             }
             @if (node.Origins.Any(o => OpsDashboard.Core.Providers.PortalLinks.For(node.Provider, o) is not null))
             {

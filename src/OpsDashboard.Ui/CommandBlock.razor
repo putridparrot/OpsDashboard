@@ -5,6 +5,7 @@
 <div class="od-command-wrap">
     <div class="od-command">
         <code>@Command</code>
+        <span class="od-command-actions">
         <FluentButton Appearance="@(_explained ? Appearance.Lightweight : Appearance.Stealth)" OnClick="() => _explained = !_explained"
                       Title="@(_explained ? "Hide the explanation" : "Explain what this command does, part by part")"
                       aria-label="@(_explained ? "Hide the explanation" : "Explain this command")" aria-expanded="@(_explained ? "true" : "false")"
@@ -12,6 +13,7 @@
         <FluentButton Appearance="Appearance.Stealth" OnClick="CopyAsync"
                       Title="@(_copied ? "Copied" : "Copy to clipboard")" aria-label="@(_copied ? "Copied" : "Copy to clipboard")"
                       IconStart="@(_copied ? new Icons.Regular.Size16.Checkmark() : new Icons.Regular.Size16.Copy())" />
+        </span>
     </div>
     @if (_explained)
     {

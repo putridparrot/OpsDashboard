@@ -11,11 +11,13 @@
     <Project Path="src/Plugins/OpsDashboard.Plugins.Inventory/OpsDashboard.Plugins.Inventory.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Kubernetes/OpsDashboard.Plugins.Kubernetes.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Queries/OpsDashboard.Plugins.Queries.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Redis/OpsDashboard.Plugins.Redis.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Services/OpsDashboard.Plugins.Services.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/OpsDashboard.Core.Tests/OpsDashboard.Core.Tests.csproj" />
     <Project Path="tests/OpsDashboard.Plugins.Azure.Tests/OpsDashboard.Plugins.Azure.Tests.csproj" />
     <Project Path="tests/OpsDashboard.Plugins.Kubernetes.Tests/OpsDashboard.Plugins.Kubernetes.Tests.csproj" />
+    <Project Path="tests/OpsDashboard.Plugins.Redis.Tests/OpsDashboard.Plugins.Redis.Tests.csproj" />
   </Folder>
 </Solution>

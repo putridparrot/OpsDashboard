@@ -16,6 +16,7 @@ internal static class Examples
     public const string Audit = "Who changed what";
     public const string Exceptions = "Exceptions and failures";
     public const string Performance = "Performance";
+    public const string RedisSignalR = "Redis and SignalR";
 
     private const string Graph = "resource-graph";
     private const string Logs = "log-analytics";
@@ -358,6 +359,73 @@ internal static class Examples
             | summarize requests = count(), failed = countif(success == false) by bin(timestamp, 1h)
             | extend failedPercent = round(100.0 * failed / requests, 1)
             | order by timestamp asc
+            """),
+
+        // ---- Redis and SignalR -----------------------------------------------------------------------------------
+        Q(RedisSignalR, "Redis caches and risky settings", Graph,
+            "Every Azure Cache for Redis with its tier, version, TLS and network settings.",
+            """
+            Resources
+            | where type =~ 'microsoft.cache/redis'
+            | project name, resourceGroup, location,
+                sku = strcat(tostring(properties.sku.name), ' ', tostring(properties.sku.family), tostring(properties.sku.capacity)),
+                version = tostring(properties.redisVersion), nonTlsPortOpen = tobool(properties.enableNonSslPort),
+                minimumTls = tostring(properties.minimumTlsVersion), publicAccess = tostring(properties.publicNetworkAccess)
+            | order by name asc
+            """),
+
+        Q(RedisSignalR, "SignalR services and their mode", Graph,
+            "Every Azure SignalR Service with its tier, units and service mode (Default needs app servers connected; Serverless doesn't).",
+            """
+            Resources
+            | where type =~ 'microsoft.signalrservice/signalr'
+            | mv-expand feature = properties.features
+            | where tostring(feature.flag) == 'ServiceMode'
+            | project name, resourceGroup, location, sku = tostring(sku.name), units = toint(sku.capacity),
+                mode = tostring(feature.value), publicAccess = tostring(properties.publicNetworkAccess)
+            | order by name asc
+            """),
+
+        Q(RedisSignalR, "Redis calls from your apps", Logs,
+            "Redis calls recorded as dependencies (Application Insights), by cache and calling service, with failures and p95.",
+            """
+            dependencies
+            | where type =~ 'Redis'
+            | summarize calls = count(), failed = countif(success == false), p95ms = round(percentile(duration, 95), 1)
+                by target, cloud_RoleName
+            | order by failed desc, calls desc
+            """),
+
+        Q(RedisSignalR, "Redis errors in your apps", Logs,
+            "Exceptions from Redis clients (timeouts, connection failures, NOAUTH, OOM…), by type and service, with a sample message.",
+            """
+            exceptions
+            | where type has 'Redis' or outerMessage has 'Redis' or innermostMessage has_any ('NOAUTH', 'WRONGPASS', 'OOM command', 'CLUSTERDOWN')
+            | summarize occurrences = count(), lastSeen = max(timestamp), sampleMessage = take_any(innermostMessage)
+                by type, cloud_RoleName
+            | order by occurrences desc
+            """, alertAbove: 0),
+
+        Q(RedisSignalR, "SignalR negotiate failures", Logs,
+            "Every SignalR client starts with POST …/negotiate. Failures by hub and status: 401/403 token refused, 404 wrong URL, 429/503 out of capacity.",
+            """
+            requests
+            | where url has '/negotiate'
+            | extend hub = extract(@'/([^/?]+)/negotiate', 1, url)
+            | summarize requests = count(), failed = countif(success == false), p95ms = round(percentile(duration, 95), 0),
+                failureCodes = make_set_if(resultCode, success == false)
+                by cloud_RoleName, hub
+            | order by failed desc
+            """),
+
+        Q(RedisSignalR, "SignalR Service connectivity logs", Logs,
+            "Azure SignalR Service resource logs (connections, messages, errors). Needs a diagnostic setting sending the service's logs to this workspace.",
+            """
+            AzureDiagnostics
+            | where ResourceProvider == 'MICROSOFT.SIGNALRSERVICE'
+            | project TimeGenerated, Resource, Category, OperationName, level = column_ifexists('Level', ''),
+                message = column_ifexists('message_s', column_ifexists('Message', ''))
+            | order by TimeGenerated desc
             """),
     ];
 

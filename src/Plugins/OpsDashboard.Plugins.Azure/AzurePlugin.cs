@@ -32,7 +32,12 @@ public sealed class AzurePlugin : IOpsPlugin
         services.AddSingleton<IKubernetesClusterProvider, AzureKubernetesProvider>();
         services.AddSingleton<IServiceHealthProvider, AzureServiceHealth>();
         services.AddSingleton<Core.Queries.IQueryRunner, AzureQueries>();
-        services.AddSingleton<Core.Services.IServiceMapProvider, AzureServiceMap>();
+        services.AddSingleton<AzureServiceMap>();
+        services.AddSingleton<Core.Services.IServiceMapProvider>(sp => sp.GetRequiredService<AzureServiceMap>());
+        services.AddSingleton<AzureMetricsReader>();
+        services.AddSingleton<ICacheProvider, AzureRedis>();
+        services.AddSingleton<IRealtimeProvider, AzureSignalR>();
+        services.AddSingleton<IDataPlaneTokens, AzureDataPlaneTokens>();
 
         foreach (var rule in AzureRules.All)
             services.AddSingleton<IExplanationRule>(rule);

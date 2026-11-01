@@ -86,6 +86,45 @@ public sealed class AzureServiceMap(ResourceGraphClient graph, TokenCredential c
         return new ProviderResult<ServiceMap>(AppInsightsMap.Relink(ServiceMapMerge.Merge(maps, window)), blindSpots);
     }
 
+    /// <summary>Runs one query against every Application Insights resource in the scopes; failures become blind spots.</summary>
+    internal async Task<(IReadOnlyList<(string Id, string Name, Rows Rows)> Results, List<BlindSpot> BlindSpots)> QueryAllAsync(
+        IReadOnlyList<CloudScope> scopes, string kql, TimeSpan range, CancellationToken cancellationToken)
+    {
+        var (reachable, blindSpots) = await AzureAccess.ReachableAsync(discovery, scopes, SourceName, cancellationToken);
+        if (reachable.Count == 0)
+            return ([], blindSpots);
+
+        var components = await Table($"""
+            Resources
+            | where type =~ 'microsoft.insights/components'
+            | where {ResourceGraph.ScopeFilter(reachable)}
+            | project id, name
+            """, ResourceGraph.SubscriptionIds(reachable), cancellationToken);
+
+        using var gate = new SemaphoreSlim(Parallel);
+        var results = await Task.WhenAll(components.Select(async c =>
+        {
+            var id = c["id"]!;
+            var name = c.GetValueOrDefault("name") ?? id;
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                return (Id: id, Name: name, Rows: (Rows?)await Logs(id, kql, range, cancellationToken));
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                lock (blindSpots)
+                    blindSpots.Add(new BlindSpot(SourceName, name, $"Couldn't query its telemetry: {ex.Message.Split('\n')[0]}"));
+                return (Id: id, Name: name, Rows: (Rows?)null);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }));
+        return (results.Where(r => r.Rows is not null).Select(r => (r.Id, r.Name, r.Rows!)).ToList(), blindSpots);
+    }
+
     public async Task<ServiceDetails> GetDetailsAsync(ServiceNode node, TimeSpan window, CancellationToken cancellationToken)
     {
         if (node.Kind != ServiceKind.Service || node.Origins.Count == 0)

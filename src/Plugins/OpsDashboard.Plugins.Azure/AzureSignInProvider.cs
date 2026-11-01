@@ -36,6 +36,9 @@ public sealed class AzureSignInProvider(TokenCredential credential, ExplanationE
 /// <summary>Reads who you are from an access token's payload. The signature isn't checked: it's for display only.</summary>
 internal sealed record TokenClaims(string? Account, string? TenantId)
 {
+    /// <summary>The signed-in identity's object id ("oid"), used as the user name for Entra sign-in to data planes.</summary>
+    public string? ObjectId { get; init; }
+
     public static TokenClaims Read(string jwt)
     {
         var parts = jwt.Split('.');
@@ -50,7 +53,10 @@ internal sealed record TokenClaims(string? Account, string? TenantId)
             var root = doc.RootElement;
             return new TokenClaims(
                 First(root, "upn", "unique_name", "preferred_username", "email", "appid"),
-                First(root, "tid"));
+                First(root, "tid"))
+            {
+                ObjectId = First(root, "oid"),
+            };
         }
         catch (Exception ex) when (ex is FormatException or JsonException)
         {

@@ -1,0 +1,323 @@
+@page "/signalr"
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject ManagedServicesService Managed
+@inject RedisConnections Connections
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="SignalR" Description="Real-time messaging: SignalR services, hubs on a Redis backplane, and how clients' negotiate calls are doing." ShowEnvironments="true">
+    <WhatItShows>
+        <p><strong>Services:</strong> managed SignalR services the cloud plugins find (e.g. Azure SignalR Service): tier, units
+            and mode, connections against the units' quota, server load, and why connections closed, over the last hour
+            compared with the hour before.</p>
+        <p><strong>Negotiate:</strong> every SignalR client starts with a POST to <code>…/negotiate</code>. Its failure rate and
+            p95 from application telemetry show whether clients can connect at all, for self-hosted hubs and hubs behind a service.</p>
+        <p><strong>Backplane:</strong> self-hosted SignalR scaled out with Redis publishes on channels named after each hub.
+            Connect to the Redis on the Redis page and its hubs, servers, connections and groups appear here.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Services come from Azure Resource Graph and Azure Monitor metrics; negotiate calls from Application Insights requests
+            (any operation ending in /negotiate). Backplane hubs come from PUBSUB CHANNELS and PUBSUB NUMSUB on Redis connections
+            you opened this session: channel names only, never messages. The "Caches and real-time" check raises service
+            problems as findings.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <CommandBlock Command="az signalr list --query &quot;[].{name:name, sku:sku.name, units:sku.capacity, mode:features[?flag=='ServiceMode'].value | [0]}&quot; -o table" />
+        <CommandBlock Command="@("redis-cli -h <host> -p 6380 --tls --askpass PUBSUB CHANNELS \"*\"")" />
+    </SeeItYourself>
+</PageHeader>
+
+<RefreshBar Data="_data" PageKey="signalr" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="_data.BlindSpots" />
+
+@{
+    var services = _data.Value?.Services ?? [];
+    var negotiate = _data.Value?.Negotiate ?? [];
+    var backplanes = Connections.Sessions.Where(s => s.Last is not null)
+        .Select(s => (Session: s, Hubs: Backplane.Hubs(s.Last!.Channels)))
+        .ToList();
+}
+
+<section class="od-tiles" aria-label="Summary">
+    @Tile("Services", services.Count, "info")
+    @Tile("Services with problems", services.Count(s => s.Worst >= Severity.Warning), "warning")
+    @Tile("Hubs with failing negotiate", negotiate.Count(n => ServiceRules.Judge(n.Now, n.Before).Health is ServiceHealth.Failing or ServiceHealth.Degraded), "error")
+    @Tile("Backplane hubs", backplanes.Sum(b => b.Hubs.Count), "info")
+</section>
+
+<section>
+    <h2>Services</h2>
+    @if (!Managed.HasRealtimeProviders)
+    {
+        <p class="od-muted">No cloud plugin provides SignalR services.</p>
+    }
+    else if (services.Count == 0)
+    {
+        <p class="od-muted">No SignalR services found in the selected environments.</p>
+    }
+    else
+    {
+        <table class="od-table">
+            <thead><tr><th>Service</th><th>Tier</th><th>Mode</th><th>Connections</th><th>Quota used</th><th>Server load</th><th>Problems</th><th>Environment</th></tr></thead>
+            <tbody>
+                @foreach (var v in services.OrderByDescending(v => v.Worst ?? (Severity)(-1)).ThenBy(v => v.Service.Name))
+                {
+                    var s = v.Service;
+                    <tr class="od-clickable @(s.Id == _selectedId ? "od-row-selected" : "")" @onclick="() => Select(s.Id)">
+                        <td><button type="button" class="od-link">@s.Name</button> <PortalLink Provider="@s.Provider" ResourceId="@s.Id" /> <ProviderTag Provider="@s.Provider" Source="@s.Source" /></td>
+                        <td class="od-small">@s.Sku @(s.Units is { } u ? $"× {u}" : "")</td>
+                        <td>@s.ServiceMode</td>
+                        <td>@Num(v.Metrics.Get(RealtimeMetrics.Connections).Now) @(s.ConnectionQuota is { } q ? $"/ {q:N0}" : "")</td>
+                        <td>@Pct(v.Metrics.Get(RealtimeMetrics.QuotaPercent).Now)</td>
+                        <td>@Pct(v.Metrics.Get(RealtimeMetrics.ServerLoad).Now)</td>
+                        <td>
+                            @if (v.Worst is { } worst)
+                            {
+                                <SeverityBadge Severity="worst" /> <span class="od-small">@v.Problems.Count</span>
+                            }
+                            else
+                            {
+                                <span class="od-muted">none</span>
+                            }
+                        </td>
+                        <td class="od-small">@s.EnvironmentName</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</section>
+
+<section>
+    <h2>Negotiate calls by hub</h2>
+    @if (negotiate.Count == 0)
+    {
+        <p class="od-muted">No negotiate requests in the application telemetry of the selected environments in the last hour.</p>
+    }
+    else
+    {
+        <table class="od-table">
+            <thead><tr><th>Hub</th><th>Service</th><th>Requests</th><th>Failing</th><th>p95</th><th>Health</th><th>Failure codes</th></tr></thead>
+            <tbody>
+                @foreach (var n in negotiate.OrderByDescending(n => n.Now.FailureRate).ThenByDescending(n => n.Now.Count))
+                {
+                    var verdict = ServiceRules.Judge(n.Now, n.Before);
+                    <tr class="@(verdict.Health == ServiceHealth.Failing ? "od-row-bad" : "")">
+                        <td><code>@n.Hub</code></td>
+                        <td><a href="@($"services?select={Uri.EscapeDataString(n.Service)}")">@n.Service</a></td>
+                        <td>@n.Now.Count.ToString("N0") <span class="od-muted od-small">(@n.Before.Count.ToString("N0") before)</span></td>
+                        <td class="@(n.Now.FailureRate >= ServiceRules.DegradedRate ? "od-bad" : "")">@ServiceRules.Percent(n.Now.FailureRate)</td>
+                        <td>@(n.Now.P95Ms is { } p95 ? ServiceRules.Duration(p95) : "")</td>
+                        <td>@verdict.Health <span class="od-small od-muted">@string.Join("; ", verdict.Reasons)</span></td>
+                        <td class="od-small">@string.Join(", ", n.FailureCodes)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <p class="od-muted od-small">401/403: the client's token was refused · 404: wrong hub URL or path · 429/503: the service or server is out of capacity · 500: the server's negotiate code failed (see its exceptions).</p>
+    }
+</section>
+
+<section>
+    <h2>Hubs on a Redis backplane</h2>
+    @if (backplanes.Count == 0)
+    {
+        <p class="od-muted">No Redis is connected this session. Connect to the Redis your SignalR servers use on the <a href="redis">Redis page</a> and its hubs show here.</p>
+    }
+    @foreach (var (session, hubs) in backplanes)
+    {
+        <h3>@session.Target.Name <span class="od-muted od-small">read @TimeText.Ago(session.Last!.At, Time.GetUtcNow())</span></h3>
+        @if (hubs.Count == 0)
+        {
+            <p class="od-muted od-small">No SignalR backplane channels on this Redis (@session.Last.Channels.Count.ToString("N0") pub/sub channels in all).</p>
+        }
+        else
+        {
+            <table class="od-table">
+                <thead><tr><th>Hub</th><th>Servers</th><th>Connections</th><th>Groups</th><th>Users</th></tr></thead>
+                <tbody>
+                    @foreach (var h in hubs)
+                    {
+                        <tr>
+                            <td><code title="@h.FullName">@h.Hub</code></td>
+                            <td class="@(h.Servers == 0 ? "od-bad" : "")">@h.Servers</td>
+                            <td>@h.Connections.ToString("N0")</td>
+                            <td>@h.Groups.ToString("N0")</td>
+                            <td>@h.Users.ToString("N0")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            <p class="od-muted od-small">Servers: app instances subscribed to the hub. Connections, groups and users are those with a channel right now. A hub with no servers can't deliver messages.</p>
+        }
+    }
+</section>
+
+<Flyout @bind-Open="_open" Title="@(Selected?.Service.Name ?? "")">
+    @if (Selected is { } view)
+    {
+        var s = view.Service;
+        @if (view.Problems.Count > 0)
+        {
+            <section>
+                <h3>Problems</h3>
+                @foreach (var p in view.Problems.OrderByDescending(p => p.Severity))
+                {
+                    <div class="od-problem">
+                        <SeverityBadge Severity="p.Severity" /> @p.Title
+                        <WhyPanel Explanation="p.Why" Open="true" />
+                    </div>
+                }
+            </section>
+        }
+        <section>
+            <h3>Settings</h3>
+            <dl class="od-facts">
+                <dt>Where</dt><dd>@s.Source · @s.Location @(s.State is { } state ? $"· {state}" : "")</dd>
+                <dt>Tier</dt><dd>@s.Sku @(s.Tier is { } tier ? $"({tier})" : "") @(s.Units is { } u ? $"· {u} unit(s)" : "") @(s.ConnectionQuota is { } q ? $"· {q:N0} connections allowed" : "")</dd>
+                <dt>Mode</dt><dd>@(s.ServiceMode ?? "?") @(s.ServiceMode == "Serverless" ? $"· {s.Upstreams} upstream(s)" : "")</dd>
+                <dt>Address</dt><dd><code>@s.Host</code></dd>
+                <dt>Network</dt><dd>public access @(s.PublicNetworkAccess ?? "?") · @s.PrivateEndpoints private endpoint(s)</dd>
+                <dt>Sign-in</dt><dd>@(s.LocalAuthDisabled == true ? "Entra ID only" : "access keys allowed")</dd>
+            </dl>
+        </section>
+
+        @if (view.Metrics.Values.Count > 0)
+        {
+            <section>
+                <h3>Last hour compared with the hour before</h3>
+                <table class="od-table">
+                    <thead><tr><th>Metric</th><th>Now</th><th>Before</th></tr></thead>
+                    <tbody>
+                        @foreach (var (label, name, format) in MetricRows)
+                        {
+                            var w = view.Metrics.Get(name);
+                            <tr><td>@label</td><td>@format(w.Now)</td><td class="od-muted">@format(w.Before)</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </section>
+        }
+
+        @if (view.Metrics.Breakdown.Count > 0)
+        {
+            <section>
+                <h3>Why connections closed (last hour)</h3>
+                <table class="od-table">
+                    <thead><tr><th>Reason</th><th>Count</th><th>Means</th></tr></thead>
+                    <tbody>
+                        @foreach (var (reason, count) in view.Metrics.Breakdown.OrderByDescending(b => b.Value))
+                        {
+                            <tr><td>@reason</td><td>@count.ToString("N0")</td><td class="od-small">@RealtimeRules.CloseReasons.GetValueOrDefault(reason, "")</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </section>
+        }
+
+        <section>
+            <h3>See it yourself</h3>
+            @foreach (var command in Managed.RealtimeProvider(s.Provider)?.Commands(s) ?? [])
+            {
+                <CommandBlock Command="@command" />
+            }
+        </section>
+    }
+</Flyout>
+
+@code {
+    [SupplyParameterFromQuery(Name = "select")] public string? SelectParameter { get; set; }
+
+    private sealed record Overview(IReadOnlyList<RealtimeView> Services, IReadOnlyList<NegotiateStats> Negotiate);
+
+    private PageData<Overview> _data = default!;
+    private readonly CancellationTokenSource _leaving = new();
+    private string? _selectedId;
+    private bool _open;
+
+    private RealtimeView? Selected => _data.Value?.Services.FirstOrDefault(v => string.Equals(v.Service.Id, _selectedId, StringComparison.OrdinalIgnoreCase));
+
+    private static readonly (string Label, string Name, Func<double?, string> Format)[] MetricRows =
+    [
+        ("Client connections (max)", RealtimeMetrics.Connections, v => Num(v)),
+        ("Quota used (max)", RealtimeMetrics.QuotaPercent, Pct),
+        ("Server load (max)", RealtimeMetrics.ServerLoad, Pct),
+        ("App-server connections (max)", RealtimeMetrics.ServerConnections, v => Num(v)),
+        ("Messages", RealtimeMetrics.Messages, v => Num(v)),
+        ("Connections closed", RealtimeMetrics.Closes, v => Num(v)),
+    ];
+
+    protected override async Task OnInitializedAsync()
+    {
+        Settings.Changed += OnSettingsChanged;
+        Connections.Changed += OnConnectionsChanged;
+        _data = Cache.Get<Overview>(CacheKey());
+        if (!_data.HasValue && Managed.HasRealtimeProviders && Settings.SelectedEnvironments().Count > 0)
+            await RefreshAsync();
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (SelectParameter is { Length: > 0 } id)
+            Select(id);
+    }
+
+    private string CacheKey() =>
+        "signalr|" + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}"));
+
+    private Task RefreshAsync()
+    {
+        var environments = Settings.SelectedEnvironments();
+        return _data.RefreshAsync(
+            async ct =>
+            {
+                if (!Managed.HasRealtimeProviders)
+                    return new PageLoad<Overview>(new Overview([], []), []);
+                var services = await Managed.RealtimeAsync(environments, ManagedServicesService.DefaultWindow, ct);
+                var negotiate = await Managed.NegotiateAsync(environments, ManagedServicesService.DefaultWindow, ct);
+                return new PageLoad<Overview>(new Overview(services.Items, negotiate.Items), [.. services.BlindSpots, .. negotiate.BlindSpots]);
+            },
+            ex => Explanations.Explain(ex, "Reading SignalR"),
+            Time,
+            _leaving.Token);
+    }
+
+    private void Select(string id)
+    {
+        _selectedId = id;
+        _open = true;
+    }
+
+    private static string Pct(double? value) => value is { } v ? $"{v:0.#}%" : "–";
+
+    private static string Num(double? value) => value is { } v ? v.ToString("N0") : "–";
+
+    private RenderFragment Tile(string label, int count, string severity) =>
+        @<div class="od-tile od-tile-@severity @(count == 0 ? "zero" : "")">
+            <span class="od-tile-count">@count</span>
+            <span class="od-tile-label">@label</span>
+        </div>;
+
+    private void OnSettingsChanged() => InvokeAsync(async () =>
+    {
+        var data = Cache.Get<Overview>(CacheKey());
+        if (ReferenceEquals(_data, data))
+            return;
+        _data = data;
+        if (!_data.HasValue && Managed.HasRealtimeProviders && Settings.SelectedEnvironments().Count > 0)
+            await RefreshAsync();
+        StateHasChanged();
+    });
+
+    private void OnConnectionsChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        Connections.Changed -= OnConnectionsChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

@@ -1,0 +1,731 @@
+@page "/redis"
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject ManagedServicesService Managed
+@inject ServiceMapService ServiceMaps
+@inject RedisConnections Connections
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="Redis" Description="Your Redis caches: settings, load, memory and problems, who uses them, and a read-only look inside when you connect." ShowEnvironments="true">
+    <WhatItShows>
+        <p>Every Redis cache the cloud plugins find in the selected environments (e.g. Azure Cache for Redis and Azure Managed
+            Redis), plus any Redis you add here (ElastiCache, Memorystore, self-hosted, a container…). For cloud caches: their
+            settings with risky ones flagged, and metrics over the last hour compared with the hour before.</p>
+        <p>Connect to a cache for this session to also see what Redis itself says: INFO, slow commands, connected clients
+            (grouped by name and address), latency events, pub/sub channels (used by a SignalR backplane) and, on request,
+            a key-space summary.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Cloud caches come from the cloud (Azure Resource Graph and Azure Monitor metrics) with your own sign-in; Reader is
+            enough. Connecting uses your Entra sign-in where the cache allows it, or a password you type, which is kept in
+            memory for this session only: it's never saved, exported or logged.</p>
+        <p>The connection is read-only: the app only ever sends INFO, SLOWLOG GET, CLIENT LIST, LATENCY LATEST, PUBSUB
+            CHANNELS/NUMSUB, DBSIZE, and for the key-space summary SCAN, TYPE, PTTL and MEMORY USAGE. Anything else is
+            refused before it's sent. Key values are never read. The background "Caches and real-time" check raises
+            cloud cache problems as findings.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <CommandBlock Command="az redis list --query &quot;[].{name:name, sku:sku.name, size:sku.capacity, state:provisioningState}&quot; -o table" />
+        <CommandBlock Command="@("redis-cli -h <host> -p 6380 --tls --askpass INFO")" />
+    </SeeItYourself>
+</PageHeader>
+
+<RefreshBar Data="_data" PageKey="redis" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="_data.BlindSpots" />
+
+@{
+    var rows = Rows();
+}
+
+@if (rows.Count == 0 && !_data.IsRefreshing)
+{
+    <p class="od-muted">
+        No Redis caches found in the selected environments@(Managed.HasCacheProviders ? "" : " (no cloud plugin provides caches)").
+        Add one below to connect to any Redis directly.
+    </p>
+}
+else if (rows.Count > 0)
+{
+    <section class="od-tiles" aria-label="Summary">
+        @Tile("Caches", rows.Count, "info")
+        @Tile("With errors", rows.Count(r => Worst(r) >= Severity.Error), "error")
+        @Tile("With warnings", rows.Count(r => Worst(r) == Severity.Warning), "warning")
+        @Tile("Connected now", rows.Count(r => Connections.Session(r.Id)?.IsConnected == true), "info")
+    </section>
+
+    <table class="od-table">
+        <thead>
+            <tr><th>Cache</th><th>Tier</th><th>Memory</th><th>Server load</th><th>Clients</th><th>Hit ratio</th><th>Problems</th><th>Environment</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var row in rows)
+            {
+                var m = row.View?.Metrics ?? ResourceMetrics.None;
+                var info = Connections.Session(row.Id)?.Last?.Info;
+                <tr class="od-clickable @(row.Id == _selectedId ? "od-row-selected" : "")" @onclick="() => Select(row.Id)">
+                    <td>
+                        <button type="button" class="od-link">@row.Name</button>
+                        @if (row.View is { } v)
+                        {
+                            <PortalLink Provider="@v.Cache.Provider" ResourceId="@v.Cache.Id" />
+                            <ProviderTag Provider="@v.Cache.Provider" Source="@v.Cache.Source" />
+                        }
+                        else
+                        {
+                            <span class="od-muted od-small">added by you</span>
+                        }
+                        @if (Connections.Session(row.Id)?.IsConnected == true)
+                        {
+                            <span class="od-good od-small"> · connected</span>
+                        }
+                    </td>
+                    <td class="od-small">@(row.View?.Cache.Sku ?? (info?.Version is { } ver ? $"Redis {ver}" : ""))</td>
+                    <td>@Pct(m.Get(CacheMetrics.UsedMemoryPercent).Now ?? MemoryPercent(info))</td>
+                    <td>@Pct(m.Get(CacheMetrics.ServerLoad).Now)</td>
+                    <td>@Num(m.Get(CacheMetrics.ConnectedClients).Now ?? info?.Clients)</td>
+                    <td>@Pct(HitRatio(row) * 100)</td>
+                    <td>
+                        @if (Worst(row) is { } worst)
+                        {
+                            <SeverityBadge Severity="worst" /> <span class="od-small">@Problems(row).Count</span>
+                        }
+                        else
+                        {
+                            <span class="od-muted">none</span>
+                        }
+                    </td>
+                    <td class="od-small">@row.Environment</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+<section>
+    <h2>Add a Redis</h2>
+    <p class="od-muted od-small">For any Redis the cloud plugins don't find. Only the address is saved; you're asked to sign in each session.</p>
+    <div class="od-form">
+        <FluentTextField @bind-Value="_new.Name" Placeholder="Name" aria-label="Name" />
+        <FluentTextField @bind-Value="_new.Host" Placeholder="Host, e.g. my-cache.example.com" aria-label="Host" />
+        <FluentTextField @bind-Value="_newPort" Placeholder="Port" aria-label="Port" Style="width: 90px" />
+        <FluentCheckbox @bind-Value="_new.Tls" Label="TLS" />
+        <FluentTextField @bind-Value="_new.User" Placeholder="User (optional)" aria-label="User" />
+        <FluentButton Appearance="Appearance.Accent" Disabled="@string.IsNullOrWhiteSpace(_new.Host)" OnClick="AddEndpoint">Add</FluentButton>
+    </div>
+</section>
+
+<Flyout @bind-Open="_open" Title="@(Selected?.Name ?? "")">
+    @if (Selected is { } row)
+    {
+        var problems = Problems(row);
+        var session = Connections.Session(row.Id);
+
+        @if (problems.Count > 0)
+        {
+            <section>
+                <h3>Problems</h3>
+                @foreach (var p in problems.OrderByDescending(p => p.Severity))
+                {
+                    <div class="od-problem">
+                        <SeverityBadge Severity="p.Severity" /> @p.Title
+                        <WhyPanel Explanation="p.Why" Open="true" />
+                    </div>
+                }
+            </section>
+        }
+
+        @if (row.View is { } view)
+        {
+            var c = view.Cache;
+            <section>
+                <h3>Settings</h3>
+                <dl class="od-facts">
+                    <dt>Where</dt><dd>@c.Source · @c.Location @(c.State is { } state ? $"· {state}" : "")</dd>
+                    <dt>Tier</dt><dd>@c.Sku @(c.Shards is > 1 ? $"· {c.Shards} shards" : "") @(c.Replicas is { } r ? $"· {r} replica(s)" : "")</dd>
+                    <dt>Version</dt><dd>@(c.Version ?? "?")</dd>
+                    <dt>Address</dt><dd><code>@c.Host:@(c.TlsPort ?? c.Port)</code> @(c.NonTlsPortEnabled == true ? "(non-TLS port 6379 also open)" : "")</dd>
+                    <dt>Minimum TLS</dt><dd>@(c.MinimumTls ?? "?")</dd>
+                    <dt>Network</dt><dd>public access @(c.PublicNetworkAccess ?? "?") · @c.PrivateEndpoints private endpoint(s)</dd>
+                    <dt>Sign-in</dt><dd>@(c.IdentityAuth == true ? "Entra ID allowed" : "access keys only")</dd>
+                    <dt>Eviction</dt><dd>@(c.EvictionPolicy ?? "default (volatile-lru)")</dd>
+                    <dt>Persistence</dt><dd>@(c.Persistence ?? "none")</dd>
+                    @if (c.MaxClients is { } max)
+                    {
+                        <dt>Max clients</dt><dd>@max.ToString("N0")</dd>
+                    }
+                </dl>
+            </section>
+
+            @if (view.Metrics.Values.Count > 0)
+            {
+                <section>
+                    <h3>Last hour compared with the hour before</h3>
+                    <table class="od-table">
+                        <thead><tr><th>Metric</th><th>Now</th><th>Before</th></tr></thead>
+                        <tbody>
+                            @foreach (var (label, name, format) in CacheMetricRows)
+                            {
+                                var w = view.Metrics.Get(name);
+                                <tr><td>@label</td><td>@format(w.Now)</td><td class="od-muted">@format(w.Before)</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </section>
+            }
+            else
+            {
+                <p class="od-muted">No metrics could be read for this cache.</p>
+            }
+        }
+
+        <section>
+            <h3>Who uses it</h3>
+            @if (!ServiceMaps.HasProviders)
+            {
+                <p class="od-muted">No services-map source is installed.</p>
+            }
+            else if (_users is null)
+            {
+                <FluentButton Appearance="Appearance.Outline" Disabled="_usersLoading" OnClick="() => LoadUsersAsync(row)">@(_usersLoading ? "Looking…" : "Find services that call it")</FluentButton>
+            }
+            else if (_users.Count == 0)
+            {
+                <p class="od-muted">No calls to this cache in the last hour of application telemetry.</p>
+            }
+            else
+            {
+                <table class="od-table">
+                    <thead><tr><th>Service</th><th>Calls</th><th>Failing</th><th>p95</th></tr></thead>
+                    <tbody>
+                        @foreach (var (service, edge) in _users)
+                        {
+                            <tr>
+                                <td><a href="@($"services?select={Uri.EscapeDataString(service)}")">@service</a></td>
+                                <td>@edge.Now.Count.ToString("N0")</td>
+                                <td class="@(edge.Now.FailureRate >= ServiceRules.DegradedRate ? "od-bad" : "")">@ServiceRules.Percent(edge.Now.FailureRate)</td>
+                                <td>@(edge.Now.P95Ms is { } p95 ? ServiceRules.Duration(p95) : "")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </section>
+
+        <section>
+            <h3>Inside Redis</h3>
+            @if (row.Target is null)
+            {
+                <p class="od-muted od-small">The cache's address isn't known yet, so it can't be connected to.</p>
+            }
+            else if (session is { IsConnected: true })
+            {
+                <p class="od-small od-muted">
+                    Connected as @session.SignedInAs, read-only@(session.ExpiresOn is { } exp ? $", until {exp.ToLocalTime():t}" : "").
+                    @if (session.Last is { } last)
+                    {
+                        <span> Read @TimeText.Ago(last.At, Time.GetUtcNow()).</span>
+                    }
+                </p>
+                <div class="od-actions">
+                    <FluentButton Appearance="Appearance.Outline" Disabled="_busy" OnClick="() => ReadAsync(session)">Read again</FluentButton>
+                    <FluentButton Appearance="Appearance.Outline" Disabled="_busy" OnClick="() => KeySpaceAsync(session)">Key-space summary</FluentButton>
+                    @if (_keyScan is not null)
+                    {
+                        <FluentButton Appearance="Appearance.Lightweight" OnClick="() => _keyScan?.Cancel()">Stop</FluentButton>
+                    }
+                    <FluentButton Appearance="Appearance.Lightweight" OnClick="() => DisconnectAsync(row.Id)">Disconnect</FluentButton>
+                </div>
+                @if (_dataProblem is { } dp)
+                {
+                    <WhyPanel Explanation="dp" Open="true" />
+                }
+                @if (session.Last is { } snap)
+                {
+                    <BlindSpotList Items="snap.BlindSpots" />
+                    @DataPlane(snap)
+                }
+                @if (session.KeySpace is { } ks)
+                {
+                    @KeySpace(ks)
+                }
+            }
+            else
+            {
+                <p class="od-muted od-small">Connect for this session to read INFO, slow commands, clients and pub/sub channels. Read-only; nothing is saved.</p>
+                <div class="od-form">
+                    @if (Connections.CanUseIdentity(row.Target!))
+                    {
+                        <FluentButton Appearance="Appearance.Accent" Disabled="_busy" OnClick="() => ConnectIdentityAsync(row.Target!)">Connect as me (Entra ID)</FluentButton>
+                        <span class="od-muted od-small">or with an access key:</span>
+                    }
+                    <FluentTextField @bind-Value="_user" Placeholder="User (default)" aria-label="User" />
+                    <FluentTextField @bind-Value="_password" TextFieldType="TextFieldType.Password" Placeholder="Password / access key" aria-label="Password" />
+                    <FluentButton Appearance="@(Connections.CanUseIdentity(row.Target!) ? Appearance.Outline : Appearance.Accent)" Disabled="@(_busy || string.IsNullOrEmpty(_password))" OnClick="() => ConnectPasswordAsync(row.Target!)">Connect</FluentButton>
+                </div>
+                @if (_busy)
+                {
+                    <p class="od-muted od-small">Connecting…</p>
+                }
+                @if (_dataProblem is { } dp)
+                {
+                    <WhyPanel Explanation="dp" Open="true" />
+                }
+            }
+        </section>
+
+        <section>
+            <h3>See it yourself</h3>
+            @foreach (var command in Commands(row))
+            {
+                <CommandBlock Command="@command" />
+            }
+        </section>
+
+        @if (row.Endpoint is { } endpoint)
+        {
+            <div class="od-actions">
+                <FluentButton Appearance="Appearance.Lightweight" OnClick="() => RemoveEndpointAsync(endpoint)">Remove this Redis</FluentButton>
+            </div>
+        }
+    }
+</Flyout>
+
+@code {
+    [SupplyParameterFromQuery(Name = "select")] public string? SelectParameter { get; set; }
+
+    [SupplyParameterFromQuery(Name = "find")] public string? FindParameter { get; set; }
+
+    private PageData<ManagedResult<CacheView>> _data = default!;
+    private readonly CancellationTokenSource _leaving = new();
+    private string? _selectedId;
+    private bool _open;
+    private bool _busy;
+    private string? _user;
+    private string? _password;
+    private Explanation? _dataProblem;
+    private CancellationTokenSource? _keyScan;
+    private List<(string Service, ServiceEdge Edge)>? _users;
+    private bool _usersLoading;
+    private RedisEndpoint _new = new();
+    private string? _newPort = "6380";
+
+    private sealed record Row(string Id, string Name, string? Environment, RedisTarget? Target, CacheView? View, RedisEndpoint? Endpoint);
+
+    private Row? Selected => _selectedId is null ? null : Rows().FirstOrDefault(r => string.Equals(r.Id, _selectedId, StringComparison.OrdinalIgnoreCase));
+
+    private static readonly (string Label, string Name, Func<double?, string> Format)[] CacheMetricRows =
+    [
+        ("Used memory", CacheMetrics.UsedMemoryPercent, Pct),
+        ("Server load", CacheMetrics.ServerLoad, Pct),
+        ("Connected clients (max)", CacheMetrics.ConnectedClients, v => Num(v)),
+        ("Operations / second (max)", CacheMetrics.OpsPerSecond, v => Num(v)),
+        ("Evicted keys", CacheMetrics.Evictions, v => Num(v)),
+        ("Cache hits", CacheMetrics.Hits, v => Num(v)),
+        ("Cache misses", CacheMetrics.Misses, v => Num(v)),
+        ("Errors", CacheMetrics.Errors, v => Num(v)),
+        ("Server latency", CacheMetrics.LatencyMs, v => v is { } ms ? $"{ms:0.##} ms" : "–"),
+    ];
+
+    protected override async Task OnInitializedAsync()
+    {
+        Settings.Changed += OnSettingsChanged;
+        Connections.Changed += OnConnectionsChanged;
+        _data = Cache.Get<ManagedResult<CacheView>>(CacheKey());
+        if (!_data.HasValue && Managed.HasCacheProviders && Settings.SelectedEnvironments().Count > 0)
+            await RefreshAsync();
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (SelectParameter is { Length: > 0 } id)
+            Select(id);
+        else if (FindParameter is { Length: > 0 } find && Find(find) is { } row)
+            Select(row.Id);
+    }
+
+    /// <summary>A cache by name or host, e.g. a services-map node ("my-cache" or "my-cache.redis.cache.windows.net:6380").</summary>
+    private Row? Find(string text)
+    {
+        var host = text.Split(':')[0];
+        return Rows().FirstOrDefault(r => string.Equals(r.Name, host, StringComparison.OrdinalIgnoreCase)
+                                          || string.Equals(r.Target?.Host, host, StringComparison.OrdinalIgnoreCase))
+               ?? Rows().FirstOrDefault(r => host.StartsWith(r.Name + ".", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private string CacheKey() =>
+        "redis|" + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}"));
+
+    private Task RefreshAsync()
+    {
+        var environments = Settings.SelectedEnvironments();
+        return _data.RefreshAsync(
+            async ct =>
+            {
+                var result = Managed.HasCacheProviders
+                    ? await Managed.CachesAsync(environments, ManagedServicesService.DefaultWindow, ct)
+                    : new ManagedResult<CacheView>([], [], Time.GetUtcNow());
+                return new PageLoad<ManagedResult<CacheView>>(result, result.BlindSpots);
+            },
+            ex => Explanations.Explain(ex, "Reading Redis caches"),
+            Time,
+            _leaving.Token);
+    }
+
+    private List<Row> Rows()
+    {
+        var selected = Settings.SelectedEnvironments().Select(e => e.Id.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var cloud = (_data.Value?.Items ?? [])
+            .OrderByDescending(v => v.Worst ?? (Severity)(-1)).ThenBy(v => v.Cache.Name)
+            .Select(v => new Row(v.Cache.Id, v.Cache.Name, v.Cache.EnvironmentName, RedisTarget.From(v.Cache), v, null));
+        var direct = Settings.Plugin<RedisSettings>(RedisPlugin.PluginId).Endpoints
+            .Where(e => string.IsNullOrEmpty(e.EnvironmentId) || selected.Contains(e.EnvironmentId))
+            .Select(e =>
+            {
+                var target = RedisTarget.From(e);
+                return new Row(e.Id, target.Name, null, target, null, e);
+            });
+        return cloud.Concat(direct).ToList();
+    }
+
+    private IReadOnlyList<ManagedProblem> Problems(Row row) =>
+        [.. row.View?.Problems ?? [], .. Connections.Session(row.Id)?.Last?.Problems ?? []];
+
+    private Severity? Worst(Row row) => Problems(row) is { Count: > 0 } p ? p.Max(x => x.Severity) : null;
+
+    private double? HitRatio(Row row)
+    {
+        var m = row.View?.Metrics ?? ResourceMetrics.None;
+        if (CacheRules.HitRatio(m.Get(CacheMetrics.Hits).Now, m.Get(CacheMetrics.Misses).Now) is { } ratio)
+            return ratio;
+        return Connections.Session(row.Id)?.Last?.Info is { } info ? CacheRules.HitRatio(info.Hits, info.Misses) : null;
+    }
+
+    private static double? MemoryPercent(RedisInfo? info) => info is { MaxMemory: > 0 } ? 100.0 * info.UsedMemory / info.MaxMemory : null;
+
+    private IEnumerable<string> Commands(Row row)
+    {
+        if (row.View is { } v && Managed.CacheProvider(v.Cache.Provider) is { } provider)
+            foreach (var command in provider.Commands(v.Cache))
+                yield return command;
+        if (row.Target is { } t)
+        {
+            yield return t.Cli("INFO");
+            yield return t.Cli("SLOWLOG GET 20");
+            yield return t.Cli("--scan --count 500 | head -1000");
+        }
+    }
+
+    private void Select(string id)
+    {
+        if (!string.Equals(_selectedId, id, StringComparison.OrdinalIgnoreCase))
+        {
+            _users = null;
+            _dataProblem = null;
+            _password = null;
+            _user = Rows().FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase))?.Target?.User;
+        }
+        _selectedId = id;
+        _open = true;
+    }
+
+    private async Task ConnectPasswordAsync(RedisTarget target)
+    {
+        var password = _password ?? "";
+        _password = null;
+        await ConnectAsync(ct => Connections.ConnectWithPasswordAsync(target, _user, password, ct));
+    }
+
+    private Task ConnectIdentityAsync(RedisTarget target) => ConnectAsync(ct => Connections.ConnectWithIdentityAsync(target, ct));
+
+    private async Task ConnectAsync(Func<CancellationToken, Task<RedisSession>> connect)
+    {
+        _busy = true;
+        _dataProblem = null;
+        try
+        {
+            var session = await connect(_leaving.Token);
+            await Connections.ReadAsync(session, _leaving.Token);
+        }
+        catch (Exception ex) when (!_leaving.IsCancellationRequested)
+        {
+            _dataProblem = Explanations.Explain(ex, "Connecting to Redis");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ReadAsync(RedisSession session)
+    {
+        _busy = true;
+        _dataProblem = null;
+        try
+        {
+            await Connections.ReadAsync(session, _leaving.Token);
+        }
+        catch (Exception ex) when (!_leaving.IsCancellationRequested)
+        {
+            _dataProblem = Explanations.Explain(ex, "Reading Redis");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task KeySpaceAsync(RedisSession session)
+    {
+        _busy = true;
+        _dataProblem = null;
+        using var scan = CancellationTokenSource.CreateLinkedTokenSource(_leaving.Token);
+        _keyScan = scan;
+        try
+        {
+            await Connections.KeySpaceAsync(session, scan.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped, or the page closed.
+        }
+        catch (Exception ex)
+        {
+            _dataProblem = Explanations.Explain(ex, "Sampling the key space");
+        }
+        finally
+        {
+            _keyScan = null;
+            _busy = false;
+        }
+    }
+
+    private Task DisconnectAsync(string id) => Connections.DisconnectAsync(id);
+
+    private async Task LoadUsersAsync(Row row)
+    {
+        _usersLoading = true;
+        try
+        {
+            var map = (await ServiceMaps.GetAsync(Settings.SelectedEnvironments(), ServiceMapService.DefaultWindow, _leaving.Token)).Map;
+            var host = row.Target?.Host ?? "";
+            var caches = map.Nodes.Where(n => n.Kind == ServiceKind.Cache
+                    && (n.Name.Contains(row.Name, StringComparison.OrdinalIgnoreCase)
+                        || (host.Length > 0 && (n.Name.Contains(host, StringComparison.OrdinalIgnoreCase) || host.StartsWith(n.Name, StringComparison.OrdinalIgnoreCase)))))
+                .Select(n => n.Id).ToHashSet();
+            var names = map.Nodes.ToDictionary(n => n.Id, n => n.Name);
+            _users = map.Edges.Where(e => caches.Contains(e.To))
+                .Select(e => (names.GetValueOrDefault(e.From, e.From), e))
+                .OrderByDescending(u => u.e.Now.Count)
+                .ToList();
+        }
+        catch (Exception ex) when (!_leaving.IsCancellationRequested)
+        {
+            _dataProblem = Explanations.Explain(ex, "Reading the services map");
+            _users = [];
+        }
+        finally
+        {
+            _usersLoading = false;
+        }
+    }
+
+    private void AddEndpoint()
+    {
+        var endpoint = new RedisEndpoint
+        {
+            Name = _new.Name.Trim(),
+            Host = _new.Host.Trim(),
+            Port = int.TryParse(_newPort, out var port) ? port : (_new.Tls ? 6380 : 6379),
+            Tls = _new.Tls,
+            User = string.IsNullOrWhiteSpace(_new.User) ? null : _new.User.Trim(),
+        };
+        Settings.UpdatePlugin<RedisSettings>(RedisPlugin.PluginId, s => s.Endpoints.Add(endpoint));
+        _new = new RedisEndpoint();
+        _newPort = "6380";
+        Select(endpoint.Id);
+    }
+
+    private async Task RemoveEndpointAsync(RedisEndpoint endpoint)
+    {
+        await Connections.DisconnectAsync(endpoint.Id);
+        Settings.UpdatePlugin<RedisSettings>(RedisPlugin.PluginId, s => s.Endpoints.RemoveAll(e => e.Id == endpoint.Id));
+        _open = false;
+        _selectedId = null;
+    }
+
+    private static string Pct(double? value) => value is { } v ? $"{v:0.#}%" : "–";
+
+    private static string Num(double? value) => value is { } v ? v.ToString("N0") : "–";
+
+    private RenderFragment Tile(string label, int count, string severity) =>
+        @<div class="od-tile od-tile-@severity @(count == 0 ? "zero" : "")">
+            <span class="od-tile-count">@count</span>
+            <span class="od-tile-label">@label</span>
+        </div>;
+
+    private RenderFragment DataPlane(RedisSnapshot s) =>
+        @<text>
+            <dl class="od-facts">
+                <dt>Version</dt><dd>Redis @(s.Info.Version ?? "?") · @s.Info.Mode · @s.Info.Role @(s.Servers > 1 ? $"· {s.Servers} shards" : "")</dd>
+                <dt>Up for</dt><dd>@TimeText.Ago(TimeSpan.FromSeconds(s.Info.UptimeSeconds)).Replace(" ago", "")</dd>
+                <dt>Memory</dt><dd>@RedisRules.Bytes(s.Info.UsedMemory) @(s.Info.MaxMemory > 0 ? $"of {RedisRules.Bytes(s.Info.MaxMemory)}" : "(no limit)") · policy @(s.Info.Policy ?? "?") · fragmentation @s.Info.Fragmentation.ToString("0.##")</dd>
+                <dt>Clients</dt><dd>@s.Info.Clients.ToString("N0") connected · @s.Info.BlockedClients blocked · @s.Info.Rejected.ToString("N0") rejected since start</dd>
+                <dt>Traffic</dt><dd>@s.Info.OpsPerSecond.ToString("N0") ops/s · hit ratio @Pct(CacheRules.HitRatio(s.Info.Hits, s.Info.Misses) * 100) · @s.Info.Evicted.ToString("N0") evicted · @s.Info.Expired.ToString("N0") expired</dd>
+                <dt>Keys</dt><dd>@(s.Info.Keyspace.Count == 0 ? "none" : string.Join(" · ", s.Info.Keyspace.Select(d => $"{d.Db}: {d.Keys:N0} ({d.Expires:N0} with TTL)")))</dd>
+                @if (s.Info.Replicas > 0 || s.Info.LinkStatus is not null)
+                {
+                    <dt>Replication</dt><dd>@s.Info.Replicas replica(s) @(s.Info.LinkStatus is { } link ? $"· link to primary {link}" : "")</dd>
+                }
+                <dt>Pub/sub</dt>
+                <dd>
+                    @s.Channels.Count.ToString("N0") channel(s)
+                    @if (Backplane.Hubs(s.Channels) is { Count: > 0 } hubs)
+                    {
+                        <span> · SignalR backplane with @hubs.Count hub(s): <a href="signalr">see the SignalR page</a></span>
+                    }
+                </dd>
+            </dl>
+
+            <h4>Slow commands</h4>
+            @if (s.Slow.Count == 0)
+            {
+                <p class="od-muted od-small">None recorded.</p>
+            }
+            else
+            {
+                <table class="od-table">
+                    <thead><tr><th>Command</th><th>Key</th><th>Took</th><th>When</th><th>Client</th></tr></thead>
+                    <tbody>
+                        @foreach (var c in s.Slow.Take(20))
+                        {
+                            <tr>
+                                <td><code>@c.Command</code></td>
+                                <td class="od-small">@c.Key</td>
+                                <td class="@(c.DurationMs >= 10 ? "od-warn" : "")">@c.DurationMs.ToString("0.#") ms</td>
+                                <td class="od-muted od-small">@TimeText.Ago(c.At, Time.GetUtcNow())</td>
+                                <td class="od-small">@c.Client</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+
+            <h4>Clients</h4>
+            @if (s.Clients.Count == 0)
+            {
+                <p class="od-muted od-small">Not available.</p>
+            }
+            else
+            {
+                <table class="od-table">
+                    <thead><tr><th>Name</th><th>Address</th><th>Connections</th><th>Subscribers</th><th>Oldest</th><th>Last commands</th></tr></thead>
+                    <tbody>
+                        @foreach (var g in s.Clients.Take(30))
+                        {
+                            <tr>
+                                <td>@g.Name</td>
+                                <td class="od-small">@g.Address</td>
+                                <td>@g.Count</td>
+                                <td>@g.Subscribers</td>
+                                <td class="od-small">@TimeText.Ago(TimeSpan.FromSeconds(g.OldestAgeSeconds)).Replace(" ago", "")</td>
+                                <td class="od-small">@string.Join(", ", g.Commands)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+
+            @if (s.Latency.Count > 0)
+            {
+                <h4>Latency events</h4>
+                <table class="od-table">
+                    <thead><tr><th>Event</th><th>Latest</th><th>Worst</th><th>When</th></tr></thead>
+                    <tbody>
+                        @foreach (var e in s.Latency)
+                        {
+                            <tr><td>@e.Event</td><td>@e.LatestMs ms</td><td>@e.MaxMs ms</td><td class="od-muted od-small">@TimeText.Ago(e.At, Time.GetUtcNow())</td></tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </text>;
+
+    private RenderFragment KeySpace(KeySpaceSummary k) =>
+        @<text>
+            <h4>Key-space summary</h4>
+            <p class="od-muted od-small">
+                @k.Sampled.ToString("N0") of @k.TotalKeys.ToString("N0") keys sampled with SCAN@(k.Complete ? " (all of them)" : $" (stopped at {RedisConnections.KeySampleLimit:N0})").
+                Names, types, expiry and sizes only: values aren't read.
+            </p>
+            <div class="od-columns">
+                <table class="od-table">
+                    <thead><tr><th>Prefix</th><th>Keys</th><th>Size (sampled)</th></tr></thead>
+                    <tbody>
+                        @foreach (var p in k.Prefixes)
+                        {
+                            <tr><td><code>@p.Prefix</code></td><td>@p.Keys.ToString("N0")</td><td>@(p.Bytes > 0 ? RedisRules.Bytes(p.Bytes) : "")</td></tr>
+                        }
+                    </tbody>
+                </table>
+                <table class="od-table">
+                    <thead><tr><th>Type</th><th>Keys</th></tr></thead>
+                    <tbody>
+                        @foreach (var t in k.Types)
+                        {
+                            <tr><td>@t.Type</td><td>@t.Keys.ToString("N0")</td></tr>
+                        }
+                    </tbody>
+                </table>
+                <table class="od-table">
+                    <thead><tr><th>Expiry</th><th>Keys</th></tr></thead>
+                    <tbody>
+                        @foreach (var t in k.Ttls)
+                        {
+                            <tr><td>@t.Bucket</td><td>@t.Keys.ToString("N0")</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (k.Biggest.Count > 0)
+            {
+                <table class="od-table">
+                    <thead><tr><th>Biggest keys (sampled)</th><th>Type</th><th>Size</th><th>Expires</th></tr></thead>
+                    <tbody>
+                        @foreach (var b in k.Biggest)
+                        {
+                            <tr>
+                                <td><code>@RedisParsers.Shorten(b.Key, 80)</code></td>
+                                <td>@b.Type</td>
+                                <td>@RedisRules.Bytes(b.Bytes ?? 0)</td>
+                                <td class="od-small">@(b.TtlMs < 0 ? "never" : TimeText.Ago(TimeSpan.FromMilliseconds(b.TtlMs)).Replace(" ago", ""))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </text>;
+
+    private void OnSettingsChanged() => InvokeAsync(async () =>
+    {
+        var data = Cache.Get<ManagedResult<CacheView>>(CacheKey());
+        if (!ReferenceEquals(_data, data))
+        {
+            _data = data;
+            if (!_data.HasValue && Managed.HasCacheProviders && Settings.SelectedEnvironments().Count > 0)
+                await RefreshAsync();
+        }
+        StateHasChanged();
+    });
+
+    private void OnConnectionsChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        Connections.Changed -= OnConnectionsChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}
