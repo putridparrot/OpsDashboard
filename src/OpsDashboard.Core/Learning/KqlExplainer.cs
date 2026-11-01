@@ -14,19 +14,21 @@ public static partial class KqlExplainer
     public static KqlExplanation Explain(string kql)
     {
         var steps = new List<KqlStep>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var statement in SplitTopLevel(StripComments(kql), ';').Select(s => s.Trim()).Where(s => s.Length > 0))
         {
             var let = LetStatement().Match(statement);
             if (let.Success)
             {
                 var name = let.Groups[1].Value;
+                names.Add(name);
                 var body = let.Groups[2].Value.Trim();
                 var pipeline = SplitTopLevel(body, '|');
                 if (pipeline.Count > 1 || IsKnownTable(body))
                 {
                     steps.Add(new KqlStep($"let {name} = …", $"Names a sub-query \"{name}\" (the steps below) so later parts can use it.")
                         { Doc = new DocLink("let statement", Docs + "let-statement") });
-                    steps.AddRange(Pipeline(pipeline, depth: 1));
+                    steps.AddRange(Pipeline(pipeline, depth: 1, names));
                 }
                 else
                 {
@@ -35,19 +37,19 @@ public static partial class KqlExplainer
                 }
                 continue;
             }
-            steps.AddRange(Pipeline(SplitTopLevel(statement, '|'), depth: 0));
+            steps.AddRange(Pipeline(SplitTopLevel(statement, '|'), depth: 0, names));
         }
         return new KqlExplanation(steps);
     }
 
-    private static IEnumerable<KqlStep> Pipeline(IReadOnlyList<string> stages, int depth)
+    private static IEnumerable<KqlStep> Pipeline(IReadOnlyList<string> stages, int depth, IReadOnlySet<string> names)
     {
         for (var i = 0; i < stages.Count; i++)
         {
             var stage = Normalise(stages[i]);
             if (stage.Length == 0)
                 continue;
-            var (meaning, doc) = i == 0 && !StartsWithOperator(stage) ? Source(stage) : Operator(stage);
+            var (meaning, doc) = i == 0 && !StartsWithOperator(stage) ? Source(stage, names) : Operator(stage);
             yield return new KqlStep((i == 0 ? "" : "| ") + Shorten(stage, 140), meaning, depth) { Terms = Terms(stage), Doc = doc };
         }
     }
@@ -79,9 +81,11 @@ public static partial class KqlExplainer
 
     private static bool IsKnownTable(string text) => Tables.ContainsKey(FirstWord(text));
 
-    private static (string, DocLink?) Source(string stage)
+    private static (string, DocLink?) Source(string stage, IReadOnlySet<string> names)
     {
         var word = FirstWord(stage);
+        if (names.Contains(word))
+            return ($"Starts from the rows of \"{word}\", the sub-query named above.", null);
         if (word.Equals("union", StringComparison.OrdinalIgnoreCase))
             return Operator(stage);
         if (word.Equals("search", StringComparison.OrdinalIgnoreCase))

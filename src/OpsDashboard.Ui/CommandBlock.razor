@@ -1,15 +1,26 @@
+@* A command to run yourself, with Copy, and Explain to learn what each part does. *@
+@using OpsDashboard.Core.Learning
 @inject IJSRuntime JS
 
-<div class="od-command">
-    <code>@Command</code>
-    <FluentButton Appearance="Appearance.Stealth" Title="Copy to clipboard" OnClick="CopyAsync"
-                  IconStart="@(new Icons.Regular.Size16.Copy())">@(_copied ? "Copied" : "Copy")</FluentButton>
+<div class="od-command-wrap">
+    <div class="od-command">
+        <code>@Command</code>
+        <FluentButton Appearance="Appearance.Stealth" Title="Explain what this command does, part by part" OnClick="() => _explained = !_explained"
+                      IconStart="@(new Icons.Regular.Size16.Lightbulb())" aria-expanded="@(_explained ? "true" : "false")">@(_explained ? "Hide" : "Explain")</FluentButton>
+        <FluentButton Appearance="Appearance.Stealth" Title="Copy to clipboard" OnClick="CopyAsync"
+                      IconStart="@(new Icons.Regular.Size16.Copy())">@(_copied ? "Copied" : "Copy")</FluentButton>
+    </div>
+    @if (_explained)
+    {
+        <CommandExplanationView Explanation="CommandExplainer.Explain(Command)" />
+    }
 </div>
 
 @code {
     [Parameter, EditorRequired] public string Command { get; set; } = "";
 
     private bool _copied;
+    private bool _explained;
 
     private async Task CopyAsync()
     {

@@ -1,0 +1,51 @@
+@* A CLI command explained: summary, each part, the query it runs, and any commands inside it. *@
+@using OpsDashboard.Core.Learning
+
+<div class="od-explain">
+    <p>@Explanation.Summary</p>
+    @if (Explanation.Parts.Count > 0)
+    {
+        <dl class="od-explain-parts">
+            @foreach (var part in Explanation.Parts)
+            {
+                <dt><code>@part.Text</code></dt>
+                <dd>@part.Meaning</dd>
+            }
+        </dl>
+    }
+    @if (Explanation.Query is { Steps.Count: > 0 } query)
+    {
+        <div class="od-label">The query, step by step</div>
+        <KqlSteps Explanation="query" />
+    }
+    @foreach (var (command, inner) in Explanation.Nested)
+    {
+        <div class="od-explain-nested">
+            <div class="od-label">Then: <code>@command</code></div>
+            <CommandExplanationView Explanation="inner" />
+        </div>
+    }
+    @if (Explanation.Notes.Count > 0)
+    {
+        <ul class="od-explain-notes">
+            @foreach (var note in Explanation.Notes)
+            {
+                <li>@note</li>
+            }
+        </ul>
+    }
+    @if (Explanation.Links.Count > 0)
+    {
+        <p class="od-small">
+            Docs:
+            @foreach (var link in Explanation.Links)
+            {
+                <a href="@link.Url" target="_blank" rel="noopener">@link.Title</a>
+            }
+        </p>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public CommandExplanation Explanation { get; set; } = default!;
+}

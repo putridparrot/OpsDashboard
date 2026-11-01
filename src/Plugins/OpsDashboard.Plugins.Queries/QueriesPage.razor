@@ -187,11 +187,25 @@ else
                         <FluentButton Appearance="Appearance.Lightweight" OnClick="SaveAsNew">Save as new</FluentButton>
                         <FluentButton Appearance="Appearance.Lightweight" OnClick="Delete">Delete</FluentButton>
                     }
+                    <FluentButton Appearance="Appearance.Lightweight" IconStart="@(new Icons.Regular.Size16.Lightbulb())"
+                                  Disabled="string.IsNullOrWhiteSpace(q.Text)" OnClick="() => _explainQuery = !_explainQuery">
+                        @(_explainQuery ? "Hide explanation" : "Explain query")
+                    </FluentButton>
                     @if (IsDirty && IsSaved)
                     {
                         <span class="od-muted od-small">Unsaved changes</span>
                     }
                 </div>
+
+                @if (_explainQuery && !string.IsNullOrWhiteSpace(q.Text))
+                {
+                    <section class="od-explain">
+                        <div class="od-label">What this query does, step by step</div>
+                        <KqlSteps Explanation="OpsDashboard.Core.Learning.KqlExplainer.Explain(q.Text)" />
+                        <div class="od-label">Run it yourself</div>
+                        <CommandBlock Command="@Queries.DescribeCommand(q)" />
+                    </section>
+                }
 
                 @if (Queries.Latest(q.Id) is { } run)
                 {
@@ -266,6 +280,7 @@ else
     [SupplyParameterFromQuery(Name = "id")] public Guid? Id { get; set; }
 
     private bool _examplesOpen;
+    private bool _explainQuery;
     private SavedQuery? _draft;
     private string _savedJson = "";
     private IReadOnlyList<QueryTarget> _targets = [];

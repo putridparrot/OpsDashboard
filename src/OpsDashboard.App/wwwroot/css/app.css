@@ -263,3 +263,24 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 :root[data-theme="dark"] .od-k-kw { color: #6cb6ff; } :root[data-theme="dark"] .od-k-fn { color: #d2a8ff; }
 :root[data-theme="dark"] .od-k-str { color: #f0a96b; } :root[data-theme="dark"] .od-k-num { color: #7ee2b8; }
 :root[data-theme="dark"] .od-k-com { color: #8b949e; } :root[data-theme="dark"] .od-k-pipe { color: #ff9f5a; } :root[data-theme="dark"] .od-k-op { color: #c4b5fd; }
+
+/* Explain: commands and queries broken down for learning. */
+.od-command-wrap { margin: 4px 0; }
+.od-command-wrap .od-command { margin: 0; }
+.od-explain { margin: 6px 0 10px; padding: 10px 12px; border: 1px solid var(--od-border); border-left: 3px solid var(--od-accent); border-radius: 0 4px 4px 0; background: var(--od-bg); }
+.od-explain > p:first-child { margin-top: 0; }
+.od-explain-parts { display: grid; grid-template-columns: minmax(8rem, max-content) 1fr; gap: 4px 14px; margin: 6px 0; }
+.od-explain-parts dt code { white-space: pre-wrap; word-break: break-all; }
+.od-explain-parts dd { margin: 0; }
+.od-explain-nested { margin-top: 8px; }
+.od-explain-nested .od-explain { border-left-color: var(--od-muted); }
+.od-explain-notes { margin: 6px 0; padding-left: 18px; color: var(--od-muted); }
+.od-explain a { margin-left: 6px; }
+.od-kql-steps { margin: 4px 0; padding-left: 22px; }
+.od-kql-step { margin: 6px 0; }
+.od-kql-steps.nested { margin: 6px 0 0; padding-left: 20px; list-style-type: lower-alpha; }
+.od-kql-step > code { display: block; white-space: pre-wrap; word-break: break-word; background: var(--od-code-bg); border-radius: 3px; padding: 2px 6px; margin-bottom: 2px; }
+.od-kql-terms { margin: 2px 0 0; padding-left: 18px; color: var(--od-muted); font-size: 12px; }
+.od-reproduce { margin: 10px 0; }
+.od-reproduce > summary { cursor: pointer; color: var(--od-accent); font-size: 13px; }
+.od-reproduce[open] > summary { margin-bottom: 6px; }

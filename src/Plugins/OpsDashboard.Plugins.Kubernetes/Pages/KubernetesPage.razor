@@ -113,6 +113,17 @@
             }
         </nav>
 
+        <details class="od-reproduce">
+            <summary>Run it yourself: the same view from the command line</summary>
+            @foreach (var c in view.Clusters)
+            {
+                @foreach (var command in TabCommands(c.Cluster))
+                {
+                    <CommandBlock Command="@command" />
+                }
+            }
+        </details>
+
         @switch (CurrentTab)
         {
             case "workloads":
@@ -325,6 +336,16 @@
             Time,
             _leaving.Token);
     }
+
+    /// <summary>Commands that show (roughly) what the current tab shows, for one cluster.</summary>
+    private IEnumerable<string> TabCommands(KubernetesCluster cluster) => CurrentTab switch
+    {
+        "workloads" => [Commands.Kubectl(cluster, "get deployments,statefulsets,daemonsets,cronjobs -A -o wide")],
+        "routes" => [Commands.Kubectl(cluster, "get ingress -A"), Commands.Kubectl(cluster, "get endpointslices -A")],
+        "helm" => [$"helm list -A --kube-context {cluster.Context}", Commands.Kubectl(cluster, "get secrets -A -l owner=helm")],
+        "events" => [Commands.Kubectl(cluster, "get events -A --sort-by=.lastTimestamp")],
+        _ => [Commands.Kubectl(cluster, "get pods -A --field-selector=status.phase!=Running"), Commands.Kubectl(cluster, "get events -A --field-selector type=Warning --sort-by=.lastTimestamp")],
+    };
 
     private bool MatchesFilter(WorkloadRow w) =>
         string.IsNullOrWhiteSpace(_workloadFilter)

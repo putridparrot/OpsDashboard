@@ -83,13 +83,15 @@ public sealed class AzureQueries(ResourceGraphClient graph, TokenCredential cred
 
     public string DescribeCommand(QueryRequest request)
     {
-        var kql = request.Text.Replace("\r", "").Replace("\n", " ").Replace("\"", "\\\"");
+        // One line with single spaces: easy to paste into any shell.
+        var kql = System.Text.RegularExpressions.Regex.Replace(request.Text, @"\s+", " ").Trim().Replace("\"", "\\\"");
+        var target = string.IsNullOrEmpty(request.TargetId) ? "<workspace-or-app-insights-resource-id>" : request.TargetId;
         if (request.Kind == ResourceGraphKind)
             return $"az graph query -q \"{kql}\" --subscriptions {string.Join(' ', ResourceGraph.SubscriptionIds(request.Scopes))} --first 1000";
 
         var hours = $"PT{request.TimeRangeHours}H";
         return request.TargetId?.Contains("/microsoft.insights/components/", StringComparison.OrdinalIgnoreCase) == true
-            ? $"az monitor app-insights query --ids {request.TargetId} --analytics-query \"{kql}\" --offset {request.TimeRangeHours}h"
-            : $"az monitor log-analytics query -w $(az monitor log-analytics workspace show --ids {request.TargetId} --query customerId -o tsv) --analytics-query \"{kql}\" --timespan {hours}";
+            ? $"az monitor app-insights query --ids {target} --analytics-query \"{kql}\" --offset {request.TimeRangeHours}h"
+            : $"az monitor log-analytics query -w $(az monitor log-analytics workspace show --ids {target} --query customerId -o tsv) --analytics-query \"{kql}\" --timespan {hours}";
     }
 }

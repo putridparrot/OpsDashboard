@@ -149,3 +149,15 @@ requests and dependencies, tracing one operation end to end, error logs) and **P
 it needs: Resource Graph ones use your subscriptions; Application Insights ones need an Application Insights resource
 as the target; the others need the named logs sent to the chosen Log Analytics workspace. If those logs aren't there,
 the "Why?" says so.
+
+## Learning from the commands
+
+Every command the app shows ("see it yourself" in help flyouts, "Why?" panels, query pages, Kubernetes tabs, live
+logs) has **Explain** next to **Copy**. It breaks the command down: what the command does, each flag and value
+(`--previous`, `-o tsv`, `--timespan PT24H`…), any command inside `$( … )` or after `&&`, prerequisites (CLI
+extensions, roles), links to the official docs, and the KQL it runs, step by step: each `|` stage in plain English
+with the functions and operators it uses (`ago()`, `=~`, `make_set()`, `join kind=leftanti`…). On the Queries page,
+**Explain query** does the same for the query in the editor and gives the command to run it yourself.
+
+The explanations come from rules in `OpsDashboard.Core/Learning` (`CommandExplainer`, `KqlExplainer`), unit tested
+and offline, like the "Why?" rules. Unknown commands and operators are described generically rather than guessed at.

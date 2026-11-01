@@ -82,6 +82,18 @@
         <p class="od-muted">Looking for pods…</p>
     }
 
+    @if (Streamer.Streams.Count > 0)
+    {
+        <details class="od-reproduce">
+            <summary>Run it yourself: follow these pods with kubectl</summary>
+            @foreach (var s in Streamer.Streams.Take(8))
+            {
+                <CommandBlock Command="@Commands.Kubectl(s.Cluster, $"-n {s.Namespace} logs -f {s.Pod} -c {s.Container} --tail=100")" />
+            }
+            <p class="od-muted od-small">kubectl follows one pod per command; this page follows them all at once and picks up new pods from rollouts.</p>
+        </details>
+    }
+
     <div class="od-log" role="log" aria-live="off">
         @foreach (var line in Enumerable.Reverse(_shown))
         {

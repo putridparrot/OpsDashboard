@@ -1,0 +1,58 @@
+@* A KQL query explained step by step; steps of a let sub-query are nested under it. *@
+@using OpsDashboard.Core.Learning
+
+<ol class="od-kql-steps">
+    @foreach (var (step, children) in Grouped())
+    {
+        <li class="od-kql-step">
+            @Step(step)
+            @if (children.Count > 0)
+            {
+                <ol class="od-kql-steps nested">
+                    @foreach (var child in children)
+                    {
+                        <li class="od-kql-step">@Step(child)</li>
+                    }
+                </ol>
+            }
+        </li>
+    }
+</ol>
+
+@code {
+    [Parameter, EditorRequired] public KqlExplanation Explanation { get; set; } = default!;
+
+    private List<(KqlStep Step, List<KqlStep> Children)> Grouped()
+    {
+        var groups = new List<(KqlStep, List<KqlStep>)>();
+        foreach (var step in Explanation.Steps)
+        {
+            if (step.Depth > 0 && groups.Count > 0)
+                groups[^1].Item2.Add(step);
+            else
+                groups.Add((step, []));
+        }
+        return groups;
+    }
+
+    private static RenderFragment Step(KqlStep step) =>
+        @<text>
+            <code>@step.Text</code>
+            <div>
+                @step.Meaning
+                @if (step.Doc is { } doc)
+                {
+                    <a href="@doc.Url" target="_blank" rel="noopener" class="od-small">@doc.Title</a>
+                }
+            </div>
+            @if (step.Terms.Count > 0)
+            {
+                <ul class="od-kql-terms">
+                    @foreach (var term in step.Terms)
+                    {
+                        <li>@term</li>
+                    }
+                </ul>
+            }
+        </text>;
+}
