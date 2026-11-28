@@ -34,6 +34,18 @@ public sealed class PageData<T> : IPageData
 
     public event Action? Changed;
 
+    /// <summary>
+    /// Shows part of a result while its refresh is still running (e.g. the clusters read so far). The refresh's own
+    /// result replaces it when done; "Updated…" only changes then.
+    /// </summary>
+    public void ShowPartial(PageLoad<T> partial)
+    {
+        Value = partial.Value;
+        HasValue = true;
+        BlindSpots = partial.BlindSpots;
+        Changed?.Invoke();
+    }
+
     /// <returns>False if a refresh was already running, so this one was skipped.</returns>
     public async Task<bool> RefreshAsync(
         Func<CancellationToken, Task<PageLoad<T>>> load,
@@ -47,7 +59,9 @@ public sealed class PageData<T> : IPageData
         Changed?.Invoke();
         try
         {
-            var result = await load(cancellationToken);
+            // Off the UI thread: in the desktop hosts Blazor shares the window's thread, so a load's own work (parsing,
+            // analysing, saving) would otherwise freeze the window. Only the result comes back to it.
+            var result = await Task.Run(() => load(cancellationToken), cancellationToken);
             Value = result.Value;
             HasValue = true;
             BlindSpots = result.BlindSpots;

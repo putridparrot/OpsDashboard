@@ -8,6 +8,9 @@
 @inject TimeProvider Time
 
 <PageHeader Title="SignalR" Description="Real-time messaging: SignalR services, hubs on a Redis backplane, and how clients' negotiate calls are doing." ShowEnvironments="true">
+    <Actions>
+        <PinToOverview Type=".ManagedCards.Realtime" Title="SignalR services" />
+    </Actions>
     <WhatItShows>
         <p><strong>Services:</strong> managed SignalR services the cloud plugins find (e.g. Azure SignalR Service): tier, units
             and mode, connections against the units' quota, server load, and why connections closed, over the last hour
@@ -30,6 +33,10 @@
 </PageHeader>
 
 <RefreshBar Data="_data" PageKey="signalr" OnRefresh="RefreshAsync" />
+@foreach (var env in Settings.SelectedEnvironments().Where(e => e.RealtimeNames.Count > 0))
+{
+    <p class="od-muted od-small">@env.Name: only SignalR services named @NamePatterns.Describe(env.RealtimeNames) (change it in <a href="settings">Settings</a>).</p>
+}
 <BlindSpotList Items="_data.BlindSpots" />
 
 @{
@@ -265,7 +272,7 @@
     }
 
     private string CacheKey() =>
-        "signalr|" + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}"));
+        "signalr|" + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}:{string.Join(';', e.RealtimeNames)}"));
 
     private Task RefreshAsync()
     {

@@ -69,6 +69,9 @@ public sealed record ServiceEdge(string From, string To, string Type, string Pro
 public sealed record TelemetrySource(string Provider, string Id, string Name, long Requests, long Calls)
 {
     public string? Problem { get; init; }
+
+    /// <summary>The environment(s) it was read for.</summary>
+    public string? EnvironmentName { get; init; }
 }
 
 public sealed record ServiceMap(IReadOnlyList<ServiceNode> Nodes, IReadOnlyList<ServiceEdge> Edges, TimeSpan Window)
@@ -94,7 +97,46 @@ public sealed record ExceptionStats(string Type, string Message, long Count, str
 }
 
 /// <summary>What a service is doing: its busiest or most-failing operations and its exceptions.</summary>
-public sealed record ServiceDetails(IReadOnlyList<OperationStats> Operations, IReadOnlyList<ExceptionStats> Exceptions, IReadOnlyList<string> Commands);
+public sealed record ServiceDetails(IReadOnlyList<OperationStats> Operations, IReadOnlyList<ExceptionStats> Exceptions, IReadOnlyList<string> Commands)
+{
+    /// <summary>Where its telemetry comes from, when the provider can tell.</summary>
+    public ServiceIdentity? Identity { get; init; }
+}
+
+/// <summary>One machine, pod or instance sending a service's telemetry, with the SDK and app versions it reports.</summary>
+public sealed record ServiceInstance(string Name, long Items, DateTimeOffset? LastSeen)
+{
+    public IReadOnlyList<string> Sdks { get; init; } = [];
+    public IReadOnlyList<string> Versions { get; init; } = [];
+}
+
+/// <summary>
+/// What identifies a service from its telemetry: the instances sending it, the host names it's called on, and telling
+/// properties (Kubernetes, host, process…). For tracking down services with no proper name, or someone's own machine
+/// reporting into a shared environment.
+/// </summary>
+public sealed record ServiceIdentity(
+    IReadOnlyList<ServiceInstance> Instances,
+    IReadOnlyList<(string Host, long Requests)> Hosts,
+    IReadOnlyList<(string Key, string Values)> Clues)
+{
+    /// <summary>What the map calls telemetry that carries no service name at all.</summary>
+    public const string NoName = "(no service name)";
+
+    /// <summary>No name, or the default names OpenTelemetry and Application Insights use when the app doesn't set one.</summary>
+    public static bool IsUnnamed(string service) =>
+        service.Length == 0 || service == NoName || service.StartsWith("unknown_service", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Called on localhost or a loopback address: almost certainly running on someone's own machine.</summary>
+    public bool RunsLocally => Hosts.Any(h => IsLocal(h.Host));
+
+    /// <summary>Instances reporting different app versions: a rollout in progress, or one left behind.</summary>
+    public bool MixedVersions => Instances.SelectMany(i => i.Versions).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
+
+    public static bool IsLocal(string host) =>
+        host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.StartsWith("127.", StringComparison.Ordinal)
+        || host is "::1" or "[::1]" or "0.0.0.0" || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
+}
 
 /// <summary>
 /// Builds the service map from a cloud's application telemetry: Application Insights on Azure, X-Ray on AWS,

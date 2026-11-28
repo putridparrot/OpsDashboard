@@ -11,7 +11,7 @@ namespace OpsDashboard.Plugins.Kubernetes.Clusters;
 public sealed class KubeconfigSource : IScopeDiscovery, ISignInProvider, IKubernetesClusterProvider
 {
     public const string ProviderName = "kubeconfig";
-    public const string ContextKind = "context";
+    public const string ContextKind = ScopeKinds.KubeContext;
 
     public string Provider => ProviderName;
 

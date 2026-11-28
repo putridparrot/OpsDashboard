@@ -169,6 +169,27 @@ public sealed class ViewTests
         Assert.False(NamespaceScope.For(["kube-system"])("shop"));
     }
 
+    [Theory]
+    [InlineData("payments-*", "payments-dev-01", true)]
+    [InlineData("*-dev-*", "payments-dev-01", true)]
+    [InlineData("*-dev-*", "payments-test-01", false)]
+    [InlineData("*-01", "billing-dev-01", true)]
+    [InlineData("a*a", "a", false)]
+    [InlineData("*", "kube-system", true)]
+    [InlineData("shop", "shop-2", false)]
+    public void Namespace_choices_can_be_patterns(string entry, string ns, bool matches) =>
+        Assert.Equal(matches, NamespaceScope.Matches(entry, ns));
+
+    [Fact]
+    public void Only_namespaces_chosen_by_name_count_as_asked_for()
+    {
+        Assert.True(NamespaceScope.IsNamed(["shop", "payments-*"], "shop"));
+        Assert.False(NamespaceScope.IsNamed(["shop", "payments-*"], "payments-dev"));
+        Assert.False(NamespaceScope.IsNamed(null, "shop"));
+        Assert.Equal("all namespaces", NamespaceScope.Describe([NamespaceScope.All]));
+        Assert.Equal("all you can read, except system", NamespaceScope.Describe(null));
+    }
+
     [Fact]
     public void Log_timestamps_with_nanoseconds_are_split_off()
     {

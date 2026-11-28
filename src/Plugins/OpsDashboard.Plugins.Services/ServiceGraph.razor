@@ -1,7 +1,7 @@
 @* The services map: nodes coloured by health, lines by the health of the calls (thicker = more calls). *@
 
 <div class="od-map-scroll">
-    <svg class="od-map" viewBox="0 0 @F(_layout.Width) @F(_layout.Height)" width="@F(_layout.Width)" height="@F(_layout.Height)"
+    <svg class="od-map" viewBox="0 0 @F(_layout.Width) @F(_layout.Height)" width="@F(_layout.Width * Zoom)" height="@F(_layout.Height * Zoom)"
          role="group" aria-label="Service map">
         <defs>
             @foreach (var health in Enum.GetValues<ServiceHealth>())
@@ -59,17 +59,30 @@
 
     [Parameter] public EventCallback<string> OnSelect { get; set; }
 
+    /// <summary>1 is full size.</summary>
+    [Parameter] public double Zoom { get; set; } = 1;
+
     private MapLayout _layout = new([], [], 0, 0);
     private ServiceMap? _laidOut;
     private Dictionary<string, ServiceNode> _nodes = [];
+    private string? _routeFor;
+    private (IReadOnlySet<string> Nodes, IReadOnlySet<string> Edges)? _route;
 
     protected override void OnParametersSet()
     {
-        if (ReferenceEquals(_laidOut, Map))
-            return;
-        _laidOut = Map;
-        _layout = ServiceLayout.Compute(Map);
-        _nodes = Map.Nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
+        if (!ReferenceEquals(_laidOut, Map))
+        {
+            _laidOut = Map;
+            _layout = ServiceLayout.Compute(Map);
+            _nodes = Map.Nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
+            _routeFor = null;
+        }
+        if (_routeFor != Selected)
+        {
+            // A picked call lights up its whole route: everything leading to its caller and everything after its callee.
+            _routeFor = Selected;
+            _route = Map.Edges.FirstOrDefault(e => e.Id == Selected) is { } edge ? ServiceMapFilter.Route(Map, edge) : null;
+        }
     }
 
     private string Name(string id) => _nodes.TryGetValue(id, out var n) ? n.Name : id;
@@ -87,8 +100,8 @@
     {
         if (Selected is null)
             return false;
-        if (Map.Edges.Any(e => e.Id == Selected))
-            return edge.Id != Selected;
+        if (_route is { } route)
+            return !route.Edges.Contains(edge.Id);
         return !edge.From.Equals(Selected, StringComparison.OrdinalIgnoreCase) && !edge.To.Equals(Selected, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -96,8 +109,8 @@
     {
         if (Selected is null || node.Id.Equals(Selected, StringComparison.OrdinalIgnoreCase))
             return false;
-        if (Map.Edges.FirstOrDefault(e => e.Id == Selected) is { } edge)
-            return !node.Id.Equals(edge.From, StringComparison.OrdinalIgnoreCase) && !node.Id.Equals(edge.To, StringComparison.OrdinalIgnoreCase);
+        if (_route is { } route)
+            return !route.Nodes.Contains(node.Id);
         return !Map.Edges.Any(e => e.From.Equals(Selected, StringComparison.OrdinalIgnoreCase) && e.To.Equals(node.Id, StringComparison.OrdinalIgnoreCase)
                                    || e.To.Equals(Selected, StringComparison.OrdinalIgnoreCase) && e.From.Equals(node.Id, StringComparison.OrdinalIgnoreCase));
     }

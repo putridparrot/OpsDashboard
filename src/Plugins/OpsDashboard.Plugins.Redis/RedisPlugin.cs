@@ -30,6 +30,7 @@ public sealed class RedisPlugin : IOpsPlugin
     {
         services.AddSingleton<RedisConnections>();
         services.AddSingleton<IResourceLinkProvider, RedisResourceLinks>();
+        services.AddSingleton<OpsDashboard.Core.Plugins.IOverviewCards, Cards.ManagedCards>();
         foreach (var rule in RedisErrors.All)
             services.AddSingleton(rule);
     }

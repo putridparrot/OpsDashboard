@@ -1,0 +1,252 @@
+@page "/timeline"
+@using OpsDashboard.Core.Timeline
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject TimelineService Timeline
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="Timeline" Description="Everything that happened, in order: changes, rollouts, alerts, outages and findings. What changed before it went wrong?" ShowEnvironments="true">
+    <Actions>
+        <PinToOverview Type=".FirstTrouble" Title="First sign of trouble" />
+    </Actions>
+    <WhatItShows>
+        <p>For the selected environments and time range: Azure's change log (who created, changed or deleted what),
+            Kubernetes rollouts and Helm upgrades, Azure Monitor alerts as they fired, Azure service issues and
+            maintenance, and the app's own findings as they were first raised. The first alert, outage or finding of
+            warning or worse is the <em>first sign of trouble</em>; changes in the @((int)TimelineRules.SuspectWindow.TotalHours)
+            hours before it are its <em>likely causes</em>.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Each source is asked for each environment, within its limits (subscriptions, resource groups, picked
+            clusters and namespaces). Azure keeps resource changes for 14 days and alerts for 30. Kubernetes keeps events
+            for about an hour, so rollouts come from the copy this app keeps while it runs. Filter with words to keep,
+            and <code>-word</code> to leave out. Copy the Markdown at the bottom into a ticket or post-mortem.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <CommandBlock Command="az graph query -q &quot;resourcechanges | extend t = todatetime(properties.changeAttributes.timestamp) | where t > ago(24h) | project t, properties.targetResourceId, properties.changeType, properties.changeAttributes.changedBy | order by t desc&quot;" />
+    </SeeItYourself>
+</PageHeader>
+
+<div class="od-toolbar" role="group" aria-label="Time range">
+    @foreach (var (hours, label) in Ranges)
+    {
+        <button type="button" class="od-chip @(_state.Hours == hours ? "on" : "")" aria-pressed="@(_state.Hours == hours ? "true" : "false")"
+                @onclick="() => RangeChangedAsync(hours)">@label</button>
+    }
+    <button type="button" class="od-chip @(_state.Hours == 0 ? "on" : "")" @onclick="() => _customOpen = !_customOpen">Custom…</button>
+    @if (_customOpen)
+    {
+        <label class="od-muted">From <input class="od-input" type="datetime-local" value="@Local(_state.From)" @onchange="e => _state.From = Parse(e.Value) ?? _state.From" /></label>
+        <label class="od-muted">to <input class="od-input" type="datetime-local" value="@Local(_state.To)" @onchange="e => _state.To = Parse(e.Value) ?? _state.To" /></label>
+        <FluentButton Appearance="Appearance.Accent" OnClick="() => RangeChangedAsync(0)">Show</FluentButton>
+    }
+</div>
+
+<RefreshBar Data="_data" PageKey="timeline" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="_data.BlindSpots" />
+
+@if (_data.Value is { } timeline)
+{
+    var bySource = timeline.Events.GroupBy(e => e.Source).ToDictionary(g => g.Key, g => g.Count());
+    var shown = TimelineRules.Filter(timeline.Events.Where(e => !_state.HiddenSources.Contains(e.Source)), _state.Filter).ToList();
+    var first = TimelineRules.FirstTrouble(shown);
+    var suspects = TimelineRules.Suspects(shown);
+
+    <div class="od-toolbar">
+        <FluentSearch @bind-Value="_state.Filter" @bind-Value:after="StateHasChanged" Immediate="true" Placeholder="Filter, e.g. orders -prototype" Style="min-width: 20rem;" />
+        @foreach (var source in timeline.Sources)
+        {
+            var on = !_state.HiddenSources.Contains(source);
+            <button type="button" class="od-chip @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => ToggleSource(source)">
+                @source (@bySource.GetValueOrDefault(source))
+            </button>
+        }
+    </div>
+
+    @if (first is not null)
+    {
+        <section class="od-card od-trouble">
+            <h2>First sign of trouble</h2>
+            <p><strong>@first.At.ToLocalTime().ToString("ddd dd MMM HH:mm")</strong> @first.Title <span class="od-muted od-small">@first.Source</span></p>
+            @if (suspects.Count == 0)
+            {
+                <p class="od-muted">No recorded changes in the @((int)TimelineRules.SuspectWindow.TotalHours) hours before it.</p>
+            }
+            else
+            {
+                <h3>Likely causes: changes in the @((int)TimelineRules.SuspectWindow.TotalHours) hours before it, closest first</h3>
+                <ul>
+                    @foreach (var s in suspects.Take(8))
+                    {
+                        <li><span class="od-muted">@((int)(first.At - s.At).TotalMinutes) min before:</span> @Title(s) <span class="od-muted od-small">@s.Source@(s.Actor is { } who ? $", {who}" : "")</span></li>
+                    }
+                </ul>
+            }
+        </section>
+    }
+
+    @if (shown.Count == 0)
+    {
+        <p class="od-muted">@(timeline.Events.Count == 0 ? "Nothing recorded in this range." : "Nothing matches.")</p>
+    }
+    else
+    {
+        <p class="od-muted od-small">@shown.Count of @timeline.Events.Count events, @timeline.From.ToLocalTime().ToString("ddd dd MMM HH:mm") → @timeline.To.ToLocalTime().ToString("ddd dd MMM HH:mm")</p>
+        @foreach (var day in shown.GroupBy(e => e.At.ToLocalTime().Date).OrderByDescending(d => d.Key))
+        {
+            <h3>@day.Key.ToString("dddd d MMMM")</h3>
+            <table class="od-table od-timeline">
+                <tbody>
+                    @foreach (var e in day.OrderByDescending(e => e.At))
+                    {
+                        var suspect = suspects.Contains(e);
+                        <tr class="@(ReferenceEquals(e, first) ? "od-row-bad" : suspect ? "od-row-suspect" : "")">
+                            <td class="od-muted" title="@e.At.ToLocalTime().ToString("F")">@e.At.ToLocalTime().ToString("HH:mm")</td>
+                            <td>
+                                @if (e.Severity is { } severity)
+                                {
+                                    <SeverityBadge Severity="severity" />
+                                }
+                                else
+                                {
+                                    <span class="od-muted od-small">@KindLabel(e.Kind)</span>
+                                }
+                            </td>
+                            <td>
+                                @Title(e)
+                                @if (e.Detail is { Length: > 0 } detail)
+                                {
+                                    <div class="od-muted od-small">@detail</div>
+                                }
+                            </td>
+                            <td class="od-small">@e.Actor</td>
+                            <td class="od-small">@e.Source</td>
+                            <td class="od-small">@e.EnvironmentName</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+
+    <details class="od-reproduce">
+        <summary>Copy as Markdown, for a ticket or post-mortem</summary>
+        <CommandBlock Command="@TimelineRules.ToMarkdown(shown, timeline.From, timeline.To, string.Join(", ", Settings.SelectedEnvironments().Select(e => e.Name)))" />
+    </details>
+}
+
+@code {
+    private static readonly (int Hours, string Label)[] Ranges = [(1, "Last hour"), (6, "6 hours"), (24, "24 hours"), (72, "3 days"), (168, "7 days")];
+
+    private sealed class TimelineState
+    {
+        /// <summary>A preset (the last so many hours), or 0 for <see cref="From"/> to <see cref="To"/>.</summary>
+        public int Hours { get; set; } = 24;
+        public DateTimeOffset From { get; set; } = DateTimeOffset.UtcNow.AddHours(-24);
+        public DateTimeOffset To { get; set; } = DateTimeOffset.UtcNow;
+        public string? Filter { get; set; }
+        public HashSet<string> HiddenSources { get; } = [];
+    }
+
+    private TimelineState _state = default!;
+    private PageData<TimelineResult> _data = default!;
+    private readonly CancellationTokenSource _leaving = new();
+    private bool _customOpen;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _state = Cache.State<TimelineState>("timeline");
+        Settings.Changed += OnSettingsChanged;
+        await LoadAsync();
+    }
+
+    private string CacheKey() =>
+        $"timeline|{_state.Hours}|{(_state.Hours == 0 ? $"{_state.From:O}|{_state.To:O}" : "")}|"
+        + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}:{string.Join(';', e.KubernetesNamespaces)}"));
+
+    private async Task LoadAsync()
+    {
+        _data = Cache.Get<TimelineResult>(CacheKey());
+        if (!_data.HasValue && Settings.SelectedEnvironments().Count > 0)
+            await RefreshAsync();
+    }
+
+    private Task RefreshAsync()
+    {
+        var environments = Settings.SelectedEnvironments();
+        var now = Time.GetUtcNow();
+        var (from, to) = _state.Hours > 0 ? (now.AddHours(-_state.Hours), now) : (_state.From, _state.To);
+        return _data.RefreshAsync(
+            async ct =>
+            {
+                var result = await Timeline.GetAsync(environments, from, to, ct);
+                return new PageLoad<TimelineResult>(result, result.BlindSpots);
+            },
+            ex => Explanations.Explain(ex, "Building the timeline"),
+            Time,
+            _leaving.Token);
+    }
+
+    private async Task RangeChangedAsync(int hours)
+    {
+        _state.Hours = hours;
+        if (hours > 0)
+            _customOpen = false;
+        else if (_state.To < _state.From)
+            (_state.From, _state.To) = (_state.To, _state.From);
+        await LoadAsync();
+    }
+
+    private void ToggleSource(string source)
+    {
+        if (!_state.HiddenSources.Remove(source))
+            _state.HiddenSources.Add(source);
+    }
+
+    private static string KindLabel(ChangeKind kind) => kind switch
+    {
+        ChangeKind.Deployment => "Rollout",
+        ChangeKind.Alert => "Alert",
+        ChangeKind.ProviderHealth => "Provider",
+        ChangeKind.Finding => "Finding",
+        _ => "Change",
+    };
+
+    private static RenderFragment Title(ChangeEvent e) =>
+        @<text>
+            @if (e.Href is { } href)
+            {
+                <a href="@href">@e.Title</a>
+            }
+            else
+            {
+                <span>@e.Title</span>
+            }
+            @if (e.Link is { } link)
+            {
+                <a class="od-small" href="@link" target="_blank" rel="noopener" title="Open in the portal">↗</a>
+            }
+        </text>;
+
+    private static string Local(DateTimeOffset t) => t.ToLocalTime().ToString("yyyy-MM-ddTHH:mm");
+
+    private static DateTimeOffset? Parse(object? value) =>
+        DateTime.TryParse(value?.ToString(), out var local) ? new DateTimeOffset(DateTime.SpecifyKind(local, DateTimeKind.Local)) : null;
+
+    private void OnSettingsChanged() => InvokeAsync(async () =>
+    {
+        if (ReferenceEquals(_data, Cache.Get<TimelineResult>(CacheKey())))
+            return;
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

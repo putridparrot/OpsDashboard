@@ -1,0 +1,35 @@
+@using OpsDashboard.Core.Timeline
+@inject TimelineService Timeline
+@inject TimeProvider Time
+
+@if (Timeline.Latest is not { } timeline)
+{
+    <p class="od-muted">Open the <a href="timeline">Timeline</a> to build it; this card then shows its first sign of trouble.</p>
+}
+else if (TimelineRules.FirstTrouble(timeline.Events) is not { } first)
+{
+    <p class="od-good">No trouble between @timeline.From.ToLocalTime().ToString("ddd HH:mm") and @timeline.To.ToLocalTime().ToString("ddd HH:mm").</p>
+}
+else
+{
+    var suspects = TimelineRules.Suspects(timeline.Events);
+    <p><strong>@first.At.ToLocalTime().ToString("ddd HH:mm")</strong> @first.Title</p>
+    @if (suspects.Count == 0)
+    {
+        <p class="od-muted od-small">No recorded changes in the @((int)TimelineRules.SuspectWindow.TotalHours) hours before it.</p>
+    }
+    else
+    {
+        <ul class="od-list">
+            @foreach (var s in suspects.Take(4))
+            {
+                <li><span class="od-muted od-small">@((int)(first.At - s.At).TotalMinutes) min before</span> @s.Title</li>
+            }
+        </ul>
+    }
+    <p class="od-muted od-small">From the Timeline built @TimeText.Ago(timeline.To, Time.GetUtcNow())</p>
+}
+
+@code {
+    [Parameter] public string? Key { get; set; }
+}

@@ -34,12 +34,15 @@ internal static class ResourceGraph
 
     public const string ClusterType = "microsoft.containerservice/managedclusters";
 
-    /// <summary>AKS clusters in the scopes, with what's needed to decide how (and whether) to connect.</summary>
+    /// <summary>
+    /// AKS clusters in the scopes, with what's needed to decide how (and whether) to connect. If the scopes name
+    /// clusters, just those.
+    /// </summary>
     public static string BuildClusterQuery(IReadOnlyList<CloudScope> scopes) =>
         $"""
         Resources
         | where type =~ '{ClusterType}'
-        | where {ScopeFilter(scopes)}
+        | where {(AzureScopes.Clusters(scopes) is { Count: > 0 } chosen ? $"id in~ ({string.Join(", ", chosen.Select(c => Literal(c.Id)))})" : ScopeFilter(scopes))}
         | project id, name, location, resourceGroup, subscriptionId,
             version = tostring(properties.currentKubernetesVersion),
             fqdn = tostring(properties.fqdn),
@@ -128,7 +131,7 @@ internal static class ResourceGraph
                     properties[key] = value;
             }
             foreach (var key in new[] { "entraManaged", "azureRbac", "localAccountsDisabled" })
-                properties[key] = row.TryGetProperty(key, out var flag) && flag.ValueKind == JsonValueKind.True ? "true" : "false";
+                properties[key] = Flag(row, key) ? "true" : "false";
 
             clusters.Add(new KubernetesCluster(ProviderNames.Azure, String(row, "id") ?? "", name, "Azure Kubernetes Service")
             {
@@ -152,4 +155,14 @@ internal static class ResourceGraph
 
     private static string? String(JsonElement row, string name) =>
         row.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    /// <summary>A <c>tobool()</c> column: Resource Graph sends these as 1/0, not JSON true/false.</summary>
+    internal static bool Flag(JsonElement row, string name) =>
+        row.TryGetProperty(name, out var value) && value.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.Number => value.TryGetInt64(out var n) && n != 0,
+            JsonValueKind.String => value.GetString() is "true" or "True" or "1",
+            _ => false,
+        };
 }

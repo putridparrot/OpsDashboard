@@ -28,12 +28,16 @@ public sealed class ManagedServicesService(
     public bool HasCacheProviders => _caches.Count > 0;
     public bool HasRealtimeProviders => _realtime.Count > 0;
 
+    /// <summary>The background check's latest results, for the Overview.</summary>
+    public ManagedResult<CacheView>? LatestCaches { get; set; }
+    public ManagedResult<RealtimeView>? LatestRealtime { get; set; }
+
     public ICacheProvider? CacheProvider(string provider) => _caches.FirstOrDefault(p => Same(p.Provider, provider));
     public IRealtimeProvider? RealtimeProvider(string provider) => _realtime.FirstOrDefault(p => Same(p.Provider, provider));
 
     public Task<ManagedResult<CacheView>> CachesAsync(IReadOnlyList<EnvironmentDefinition> environments, TimeSpan window, CancellationToken cancellationToken) =>
         GatherAsync(environments, _caches, p => p.Provider, p => p.SourceName,
-            (p, scopes, ct) => p.ListAsync(scopes, ct),
+            (p, scopes, ct) => p.ListAsync(scopes, ct), (env, cache) => NamePatterns.Allows(env.CacheNames, cache.Name),
             async (p, cache, env, ct) =>
             {
                 var item = cache with { EnvironmentName = env };
@@ -44,7 +48,7 @@ public sealed class ManagedServicesService(
 
     public Task<ManagedResult<RealtimeView>> RealtimeAsync(IReadOnlyList<EnvironmentDefinition> environments, TimeSpan window, CancellationToken cancellationToken) =>
         GatherAsync(environments, _realtime, p => p.Provider, p => p.SourceName,
-            (p, scopes, ct) => p.ListAsync(scopes, ct),
+            (p, scopes, ct) => p.ListAsync(scopes, ct), (env, service) => NamePatterns.Allows(env.RealtimeNames, service.Name),
             async (p, service, env, ct) =>
             {
                 var item = service with { EnvironmentName = env };
@@ -91,6 +95,7 @@ public sealed class ManagedServicesService(
         IReadOnlyList<EnvironmentDefinition> environments, IReadOnlyList<TProvider> providers,
         Func<TProvider, string> providerName, Func<TProvider, string> sourceName,
         Func<TProvider, IReadOnlyList<CloudScope>, CancellationToken, Task<ProviderResult<IReadOnlyList<TItem>>>> list,
+        Func<EnvironmentDefinition, TItem, bool> wanted,
         Func<TProvider, TItem, string, CancellationToken, Task<TView>> view,
         Func<TItem, string> id, CancellationToken cancellationToken)
     {
@@ -107,7 +112,8 @@ public sealed class ManagedServicesService(
                 {
                     var result = await list(provider, scopes, cancellationToken);
                     blindSpots.AddRange(result.BlindSpots);
-                    foreach (var item in result.Value)
+                    // The environment's name limits apply before any metrics are read, so what's left out costs nothing.
+                    foreach (var item in result.Value.Where(i => wanted(env, i)))
                         found.TryAdd(id(item), (provider, item, env.Name));
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -157,6 +163,7 @@ public sealed class ManagedServicesCheck(ManagedServicesService managed) : IMoni
         if (managed.HasCacheProviders)
         {
             var caches = await managed.CachesAsync(context.Environments, ManagedServicesService.DefaultWindow, cancellationToken);
+            managed.LatestCaches = caches;
             blindSpots.AddRange(caches.BlindSpots);
             findings.AddRange(caches.Items.SelectMany(v => v.Problems.Where(p => p.Severity >= Severity.Warning)
                 .Select(p => Report(v.Cache.Provider, v.Cache.Id, v.Cache.EnvironmentName, p, $"redis?select={Uri.EscapeDataString(v.Cache.Id)}"))));
@@ -165,6 +172,7 @@ public sealed class ManagedServicesCheck(ManagedServicesService managed) : IMoni
         if (managed.HasRealtimeProviders)
         {
             var services = await managed.RealtimeAsync(context.Environments, ManagedServicesService.DefaultWindow, cancellationToken);
+            managed.LatestRealtime = services;
             blindSpots.AddRange(services.BlindSpots);
             findings.AddRange(services.Items.SelectMany(v => v.Problems.Where(p => p.Severity >= Severity.Warning)
                 .Select(p => Report(v.Service.Provider, v.Service.Id, v.Service.EnvironmentName, p, $"signalr?select={Uri.EscapeDataString(v.Service.Id)}"))));

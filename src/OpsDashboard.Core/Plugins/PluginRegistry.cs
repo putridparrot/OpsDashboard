@@ -25,6 +25,8 @@ public static class PluginCapabilities
         (typeof(IResourceInventoryProvider), "Resource inventory", "Lists the resources in a cloud"),
         (typeof(IKubernetesClusterProvider), "Kubernetes clusters", "Finds clusters and connects to them"),
         (typeof(IServiceHealthProvider), "Provider health", "Service issues, planned maintenance, advisories and resource health"),
+        (typeof(IAlertProvider), "Alerts", "Alerts raised by the cloud's own monitoring rules"),
+        (typeof(IChangeFeed), "Timeline", "Changes, deployments and other events for the Timeline"),
         (typeof(Queries.IQueryRunner), "Queries", "Query languages you can run and pin to the Overview"),
         (typeof(Services.IServiceMapProvider), "Service map", "Services, the calls between them, and their health from application telemetry"),
         (typeof(ICacheProvider), "Caches", "Redis caches, their settings and metrics"),

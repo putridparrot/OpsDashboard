@@ -26,15 +26,18 @@ public sealed class AzureQueries(ResourceGraphClient graph, TokenCredential cred
             "search *\n| summarize count() by $table\n| order by count_ desc"),
     ];
 
-    /// <summary>Log Analytics workspaces and Application Insights resources in the scopes.</summary>
+    /// <summary>The environment's chosen telemetry sources, then Log Analytics workspaces and Application Insights resources in the scopes.</summary>
     public async Task<IReadOnlyList<QueryTarget>> ListTargetsAsync(string kind, IReadOnlyList<CloudScope> scopes, CancellationToken cancellationToken)
     {
         if (kind != LogAnalyticsKind)
             return [];
 
+        var chosen = AzureScopes.TelemetrySources(scopes)
+            .Select(s => new QueryTarget(Provider, LogAnalyticsKind, s.Id, $"{s.Id[(s.Id.LastIndexOf('/') + 1)..]} (Application Insights)"))
+            .ToList();
         var (reachable, _) = await AzureAccess.ReachableAsync(discovery, scopes, "Log Analytics", cancellationToken);
         if (reachable.Count == 0)
-            return [];
+            return chosen;
 
         var kql = $"""
             Resources
@@ -45,8 +48,11 @@ public sealed class AzureQueries(ResourceGraphClient graph, TokenCredential cred
             """;
         var (pages, _, _) = await graph.QueryAsync(kql, ResourceGraph.SubscriptionIds(reachable), 500, cancellationToken);
         var (_, rows) = QueryTables.FromObjectRows(pages, 500);
-        return rows.Select(r => new QueryTarget(Provider, LogAnalyticsKind, r[0] ?? "",
-                r[2]?.Contains("components", StringComparison.OrdinalIgnoreCase) == true ? $"{r[1]} (Application Insights)" : $"{r[1]} (Log Analytics)"))
+        static bool IsAppInsights(IReadOnlyList<string?> r) => r[2]?.Contains("components", StringComparison.OrdinalIgnoreCase) == true;
+        // Chosen Application Insights are the environment's only ones, here as everywhere; workspaces still come from its scopes.
+        return chosen.Concat(rows.Where(r => chosen.Count == 0 || !IsAppInsights(r)).Select(r => new QueryTarget(Provider, LogAnalyticsKind, r[0] ?? "",
+                IsAppInsights(r) ? $"{r[1]} (Application Insights)" : $"{r[1]} (Log Analytics)")))
+            .DistinctBy(t => t.Id.ToLowerInvariant())
             .ToList();
     }
 

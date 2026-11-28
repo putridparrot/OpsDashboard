@@ -1,13 +1,18 @@
 using OpsDashboard.Core.Explanations;
 using OpsDashboard.Core.Model;
 using OpsDashboard.Core.Monitoring;
+using OpsDashboard.Core.Settings;
 
 namespace OpsDashboard.Core.Services;
 
-public sealed record ServiceMapResult(ServiceMap Map, IReadOnlyList<BlindSpot> BlindSpots, IReadOnlyList<string> Commands, DateTimeOffset At);
+public sealed record ServiceMapResult(ServiceMap Map, IReadOnlyList<BlindSpot> BlindSpots, IReadOnlyList<string> Commands, DateTimeOffset At)
+{
+    /// <summary>Services left off the map because they're hidden as noise.</summary>
+    public IReadOnlyList<string> Hidden { get; init; } = [];
+}
 
 /// <summary>One map across every environment and cloud, merged from each cloud's service-map provider.</summary>
-public sealed class ServiceMapService(IEnumerable<IServiceMapProvider> providers, ExplanationEngine explanations, TimeProvider time)
+public sealed class ServiceMapService(IEnumerable<IServiceMapProvider> providers, ExplanationEngine explanations, TimeProvider time, SettingsService settings)
 {
     public static readonly TimeSpan DefaultWindow = TimeSpan.FromHours(1);
     private readonly IReadOnlyList<IServiceMapProvider> _providers = providers.ToList();
@@ -17,8 +22,23 @@ public sealed class ServiceMapService(IEnumerable<IServiceMapProvider> providers
     public IServiceMapProvider? ProviderFor(string provider) =>
         _providers.FirstOrDefault(p => string.Equals(p.Provider, provider, StringComparison.OrdinalIgnoreCase));
 
+    public IReadOnlyList<string> HiddenServices => settings.Current.HiddenServices;
+
+    /// <summary>Hides a service as known noise: off the map and out of the Services check. Local only.</summary>
+    public void Hide(string name) => settings.Update(s =>
+    {
+        if (!s.HiddenServices.Contains(name, StringComparer.OrdinalIgnoreCase))
+            s.HiddenServices.Add(name);
+    });
+
+    public void Unhide(string name) => settings.Update(s => s.HiddenServices.RemoveAll(h => h.Equals(name, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>The background check's latest map (hidden services left out), for the Overview.</summary>
+    public ServiceMapResult? Latest { get; set; }
+
+    /// <param name="includeHidden">Keep services hidden as noise (the page's "show hidden").</param>
     /// <exception cref="ExplainedException">Every source failed.</exception>
-    public async Task<ServiceMapResult> GetAsync(IReadOnlyList<EnvironmentDefinition> environments, TimeSpan window, CancellationToken cancellationToken)
+    public async Task<ServiceMapResult> GetAsync(IReadOnlyList<EnvironmentDefinition> environments, TimeSpan window, CancellationToken cancellationToken, bool includeHidden = false)
     {
         var calls = environments
             .SelectMany(env => _providers.Select(p => (Env: env, Provider: p, Scopes: env.ScopesFor(p.Provider))))
@@ -49,12 +69,17 @@ public sealed class ServiceMapService(IEnumerable<IServiceMapProvider> providers
                 blindSpots.Add(new BlindSpot(r.Call.Provider.SourceName, $"{r.Call.Env.Name} services", error.Summary, error));
                 continue;
             }
-            maps.Add(r.Result!.Value with { Nodes = r.Result.Value.Nodes.Select(n => n with { EnvironmentName = r.Call.Env.Name }).ToList() });
+            maps.Add(r.Result!.Value with
+            {
+                Nodes = r.Result.Value.Nodes.Select(n => n with { EnvironmentName = r.Call.Env.Name }).ToList(),
+                Sources = r.Result.Value.Sources.Select(s => s with { EnvironmentName = r.Call.Env.Name }).ToList(),
+            });
             blindSpots.AddRange(r.Result.BlindSpots);
         }
 
         var merged = ServiceMapMerge.Merge(maps, window);
-        return new ServiceMapResult(merged, blindSpots, merged.Commands, time.GetUtcNow());
+        var (shown, hidden) = includeHidden ? (merged, (IReadOnlyList<string>)[]) :ServiceMapFilter.Without(merged, settings.Current.HiddenServices);
+        return new ServiceMapResult(shown, blindSpots, merged.Commands, time.GetUtcNow()) { Hidden = hidden };
     }
 }
 
@@ -75,6 +100,7 @@ public sealed class ServicesCheck(ServiceMapService services) : IMonitorTask
             return MonitorResult.Empty;
 
         var result = await services.GetAsync(context.Environments, ServiceMapService.DefaultWindow, cancellationToken);
+        services.Latest = result;
         return new MonitorResult(Findings(result.Map), result.BlindSpots);
     }
 

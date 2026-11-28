@@ -1,4 +1,5 @@
 @page "/kubernetes"
+@using OpsDashboard.Plugins.Kubernetes.Clusters
 @implements IDisposable
 @inject PageCache Cache
 @inject SettingsService Settings
@@ -9,13 +10,19 @@
 @inject NavigationManager Nav
 
 <PageHeader Title="Kubernetes" Description="What's wrong in your clusters, and everything running in them." ShowEnvironments="true">
+    <Actions>
+        <PinToOverview Type="@Cards.KubernetesCards.Problems" Title="Kubernetes problems" />
+    </Actions>
     <WhatItShows>
         <p>Every cluster in the selected environments: AKS clusters in their Azure subscriptions, plus kubeconfig contexts
             you've added. For each: problems right now, workloads, routes into the cluster, Helm releases and recent events.</p>
     </WhatItShows>
     <HowItWorks>
         <p>The app reads each cluster's API directly with your own identity (read-only list calls), limited to the namespaces
-            you choose (by default, everything except system namespaces). Problems come from tested rules: crash loops,
+            you choose with <em>Change…</em>: names, patterns such as <code>payments-*</code>, or all namespaces. By default
+            it watches every namespace you can read except system ones; namespaces you can't read are skipped quietly (and
+            remembered for half an hour), and only ones you chose by name are raised as blind spots. Each cluster appears as
+            soon as it's read. Problems come from tested rules: crash loops,
             OOM kills, unschedulable pods (with the scheduler's reason), image pulls, unready nodes, failed mounts, evictions,
             probe failures, stuck rollouts, autoscalers at max, mixed image versions, and failed or overdue cron jobs.</p>
         <p>Helm releases are read from release records' labels only: their contents (which hold values) are never fetched.
@@ -64,8 +71,18 @@
                     @foreach (var c in view.Clusters)
                     {
                         <tr>
-                            <td><ProviderTag Provider="@c.Cluster.Provider" Source="@c.Cluster.Source" /> @c.Cluster.Name <PortalLink Provider="@c.Cluster.Provider" ResourceId="@c.Cluster.Id" /></td>
-                            <td>@c.Cluster.EnvironmentName</td>
+                            <td><ProviderTag Provider="@c.Cluster.Provider" Source="@c.Cluster.Source" /> @c.Cluster.Name <PortalLink Provider="@c.Cluster.Provider" ResourceId="@c.Cluster.Id" />
+                                <PinToOverview Type="@Cards.KubernetesCards.Problems" Key="@c.Key" Title="@($"{c.Cluster.Name} problems")" Compact="true" /></td>
+                            <td>
+                                @c.Cluster.EnvironmentName
+                                @if (view.Clusters.Count > 1)
+                                {
+                                    <div>
+                                        <FluentButton Appearance="Appearance.Lightweight" Title="Watch just this cluster in its environment(s)" OnClick="() => OnlyThis(c)">Only this</FluentButton>
+                                        <FluentButton Appearance="Appearance.Lightweight" Title="Stop reading this cluster (others in its environment stay)" OnClick="() => StopWatching(c, view)">Stop watching</FluentButton>
+                                    </div>
+                                }
+                            </td>
                             <td>@c.Cluster.Version</td>
                             <td>
                                 @if (c.Snapshot is { } s)
@@ -74,14 +91,15 @@
                                 }
                             </td>
                             <td>
-                                <span class="od-small">@NamespaceScope.Describe(Chosen(c))</span>
-                                @if (c.Snapshot is not null)
-                                {
-                                    <FluentButton Appearance="Appearance.Lightweight" OnClick="() => OpenNamespaces(c)">Change…</FluentButton>
-                                }
+                                <span class="od-small">@NamespaceScope.Describe(WatchedNamespaces.For(Settings, c.Cluster))@(Chosen(c) is null && WatchedNamespaces.FromEnvironments(Settings, c.Cluster) is not null ? " (from the environment)" : "")</span>
+                                <FluentButton Appearance="Appearance.Lightweight" OnClick="() => OpenNamespacesAsync(c)">Change…</FluentButton>
                             </td>
                             <td>
-                                @if (c.Error is { } error)
+                                @if (c.Reading && c.Snapshot is null && c.Error is null)
+                                {
+                                    <span class="od-muted">Reading…</span>
+                                }
+                                else if (c.Error is { } error)
                                 {
                                     <span class="od-bad">Can't read</span>
                                     <WhyPanel Explanation="error" />
@@ -94,11 +112,22 @@
                                 {
                                     <span>@c.Problems.Count problem(s)</span>
                                 }
+                                @if (c.Reading && c.Snapshot is not null)
+                                {
+                                    <span class="od-muted od-small"> · updating…</span>
+                                }
                             </td>
                         </tr>
                     }
                 </tbody>
             </table>
+            @foreach (var c in view.Clusters.Where(c => c.Snapshot is { Notes.Count: > 0 }))
+            {
+                @foreach (var note in c.Snapshot!.Notes)
+                {
+                    <p class="od-muted od-small"><strong>@c.Cluster.Name:</strong> @note</p>
+                }
+            }
         </section>
 
         var problems = view.Clusters.SelectMany(c => c.Problems.Select(p => (Cluster: c, Problem: p))).OrderByDescending(x => x.Problem.Severity).ToList();
@@ -269,23 +298,96 @@
 }
 
 <Flyout @bind-Open="_namespacesOpen" Title="@($"Namespaces watched in {_namespaceCluster?.Cluster.Name}")">
-    @if (_namespaceCluster?.Snapshot is { } snapshot)
+    @if (_namespaceCluster is not null)
     {
-        <p class="od-muted">Only these namespaces are read, checked and followed for logs. Cluster-wide things (nodes) are always checked.</p>
+        <p class="od-muted">Only these namespaces are read, checked and followed for logs, so choosing fewer makes the page
+            faster. Pick names, or save the filter as a pattern (e.g. <code>payments-*</code>) to include new matching
+            namespaces automatically.</p>
         <div class="od-actions">
-            <FluentButton OnClick="() => _namespaceChoice = snapshot.AllNamespaces.Where(ns => !NamespaceScope.IsSystem(ns)).ToHashSet()">Select non-system</FluentButton>
-            <FluentButton OnClick="() => _namespaceChoice = snapshot.AllNamespaces.ToHashSet()">Select all</FluentButton>
-            <FluentButton OnClick="() => _namespaceChoice.Clear()">Clear</FluentButton>
-        </div>
-        <div class="od-stack" style="margin-top: 12px;">
-            @foreach (var ns in snapshot.AllNamespaces)
+            <FluentButton OnClick="() => SaveChoiceAsync([NamespaceScope.All])">All namespaces</FluentButton>
+            @if (WatchedNamespaces.FromEnvironments(Settings, _namespaceCluster.Cluster) is { } fromEnvironment)
             {
-                <FluentCheckbox Value="@_namespaceChoice.Contains(ns)" ValueChanged="@(on => Toggle(ns, on))" Label="@ns" />
+                <FluentButton OnClick="UseDefaultNamespacesAsync">Use the environment's: @string.Join(", ", fromEnvironment)</FluentButton>
+            }
+            else
+            {
+                <FluentButton OnClick="UseDefaultNamespacesAsync">Default: all I can read, except system</FluentButton>
             }
         </div>
+
+        @if (_nsLoading)
+        {
+            <FluentProgress Width="100%" />
+        }
+        else if (_nsProblem is { } problem)
+        {
+            <WhyPanel Explanation="problem" Open="true" />
+        }
+
+        <div class="od-toolbar">
+            <input class="od-input" type="search" placeholder="Filter, e.g. payments or *-dev-*" aria-label="Filter namespaces"
+                   value="@_nsFilter" @oninput="e => _nsFilter = e.Value?.ToString() ?? string.Empty" style="min-width: 16rem;" />
+            @if (_nsAll is not null)
+            {
+                <FluentButton OnClick="TickShown">Tick @Shown.Count() shown</FluentButton>
+                <FluentButton OnClick="UntickShown">Untick shown</FluentButton>
+            }
+            @if (FilterPattern is { } pattern)
+            {
+                <FluentButton OnClick="() => _namespaceChoice.Add(pattern)">Watch everything matching “@pattern”</FluentButton>
+                @if (_nsAll is null)
+                {
+                    <FluentButton OnClick="() => _namespaceChoice.Add(_nsFilter.Trim())">Add “@_nsFilter.Trim()”</FluentButton>
+                }
+            }
+        </div>
+
+        @if (_namespaceChoice.Where(NamespaceScope.IsPattern).ToList() is { Count: > 0 } patterns)
+        {
+            <p>
+                Patterns:
+                @foreach (var p in patterns)
+                {
+                    <span class="od-chip on">@(p == NamespaceScope.All ? "all namespaces" : p) <button class="od-chip-remove" title="Remove" @onclick="() => _namespaceChoice.Remove(p)">×</button></span>
+                }
+            </p>
+        }
+
+        @if (_nsAll is not null)
+        {
+            <div class="od-stack">
+                @foreach (var ns in Shown)
+                {
+                    var viaPattern = !_namespaceChoice.Contains(ns) && _namespaceChoice.Any(p => NamespaceScope.IsPattern(p) && NamespaceScope.Matches(p, ns));
+                    <div>
+                        <FluentCheckbox Value="@(viaPattern || _namespaceChoice.Contains(ns))" Disabled="viaPattern" ValueChanged="@(on => Toggle(ns, on))" Label="@ns" />
+                        @if (viaPattern)
+                        {
+                            <span class="od-muted od-small"> via pattern</span>
+                        }
+                        @if (_nsNoAccess.Contains(ns))
+                        {
+                            <span class="od-muted od-small"> · no access</span>
+                        }
+                        @if (NamespaceScope.IsSystem(ns))
+                        {
+                            <span class="od-muted od-small"> · system</span>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            @foreach (var name in _namespaceChoice.Where(e => !NamespaceScope.IsPattern(e)).Order())
+            {
+                <FluentCheckbox Value="true" ValueChanged="@(on => Toggle(name, on))" Label="@name" />
+            }
+        }
+
         <div class="od-actions">
-            <FluentButton Appearance="Appearance.Accent" Disabled="_namespaceChoice.Count == 0" OnClick="SaveNamespacesAsync">Save</FluentButton>
-            <FluentButton OnClick="UseDefaultNamespacesAsync">Use the default (all except system)</FluentButton>
+            <FluentButton Appearance="Appearance.Accent" Disabled="_namespaceChoice.Count == 0" OnClick="() => SaveChoiceAsync(_namespaceChoice)">Save (@_namespaceChoice.Count)</FluentButton>
+            <FluentButton OnClick="() => _namespaceChoice.Clear()">Clear</FluentButton>
         </div>
     }
 </Flyout>
@@ -305,6 +407,11 @@
     private bool _namespacesOpen;
     private ClusterView? _namespaceCluster;
     private HashSet<string> _namespaceChoice = [];
+    private IReadOnlyList<string>? _nsAll;
+    private IReadOnlySet<string> _nsNoAccess = new HashSet<string>();
+    private bool _nsLoading;
+    private Explanation? _nsProblem;
+    private string _nsFilter = "";
 
     private string CurrentTab => Tab ?? "problems";
 
@@ -318,22 +425,30 @@
     }
 
     private string CacheKey() =>
-        "kubernetes|" + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}"));
+        "kubernetes|" + string.Join(',', Settings.SelectedEnvironments().Select(e =>
+            $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}:{string.Join(';', e.KubernetesNamespaces)}"));
 
     private async Task LoadAsync()
     {
         _data = Cache.Get<KubeOverview>(CacheKey());
+        // Opening the page shows the background check's recent reads at once; Refresh reads again.
         if (!_data.HasValue && Settings.SelectedEnvironments().Count > 0)
-            await RefreshAsync();
+            await ReadAsync(TimeSpan.FromMinutes(5));
     }
 
-    private Task RefreshAsync()
+    private Task RefreshAsync() => ReadAsync(maxAge: null);
+
+    private Task ReadAsync(TimeSpan? maxAge)
     {
         var environments = Settings.SelectedEnvironments();
         return _data.RefreshAsync(
             async ct =>
             {
-                var overview = await Kube.OverviewAsync(environments, ct, fresh: true);
+                var overview = await Kube.OverviewAsync(environments, ct, fresh: true, previous: _data.Value, maxAge: maxAge, progress: partial =>
+                {
+                    _data.ShowPartial(new PageLoad<KubeOverview>(partial, partial.BlindSpots));
+                    _ = InvokeAsync(StateHasChanged);
+                });
                 return new PageLoad<KubeOverview>(overview, overview.BlindSpots);
             },
             ex => Explanations.Explain(ex, "Reading clusters"),
@@ -367,15 +482,89 @@
     private static string? ChartFor(ClusterView cluster, HelmRelease release) =>
         cluster.Workloads.FirstOrDefault(w => w.Ref.Namespace == release.Namespace && w.HelmRelease == release.Name)?.Chart;
 
-    private List<string>? Chosen(ClusterView c) =>
-        Settings.Plugin<KubernetesSettings>(KubernetesPlugin.PluginId).Namespaces.GetValueOrDefault(c.Key);
+    /// <summary>The environment entry that picks this cluster by name.</summary>
+    private static CloudScope PickOf(KubernetesCluster cluster) =>
+        cluster.Provider == KubeconfigSource.ProviderName
+            ? new CloudScope(KubeconfigSource.ProviderName, KubeconfigSource.ContextKind, cluster.Context, cluster.Context)
+            : new CloudScope(cluster.Provider, ScopeKinds.Cluster, cluster.Id, cluster.Name);
 
-    private void OpenNamespaces(ClusterView c)
+    private static bool In(EnvironmentDefinition env, KubernetesCluster cluster) =>
+        (cluster.EnvironmentName ?? "").Split(", ").Contains(env.Name);
+
+    /// <summary>Picks just this cluster in each of its environments (their other scopes stay, for everything else).</summary>
+    private void OnlyThis(ClusterView c) =>
+        Settings.Update(s =>
+        {
+            foreach (var env in s.Environments.Where(e => In(e, c.Cluster)))
+            {
+                env.Scopes.RemoveAll(scope => ScopeKinds.IsPickedCluster(scope.Kind));
+                env.Scopes.Add(PickOf(c.Cluster));
+            }
+        });
+
+    /// <summary>
+    /// Stops reading this cluster. An environment that found its clusters by subscription switches to picking the
+    /// others it has now, by name. The last one can't be dropped this way, as no picks means "every cluster" again.
+    /// </summary>
+    private void StopWatching(ClusterView c, KubeOverview view) =>
+        Settings.Update(s =>
+        {
+            foreach (var env in s.Environments.Where(e => In(e, c.Cluster)))
+            {
+                var others = view.Clusters.Where(v => v.Key != c.Key && In(env, v.Cluster)).Select(v => PickOf(v.Cluster)).ToList();
+                if (others.Count == 0)
+                    continue;
+                if (!env.PicksClusters)
+                    env.Scopes.AddRange(others);
+                env.Scopes.RemoveAll(scope => scope.SameAs(PickOf(c.Cluster)));
+            }
+        });
+
+    /// <summary>This cluster's own choice (made here), not one inherited from its environment.</summary>
+    private IReadOnlyCollection<string>? Chosen(ClusterView c) => WatchedNamespaces.Own(Settings, c.Cluster);
+
+    /// <summary>Opens the picker straight away: it needs only the namespace names, not a read of the cluster.</summary>
+    private async Task OpenNamespacesAsync(ClusterView c)
     {
         _namespaceCluster = c;
-        _namespaceChoice = (Chosen(c) ?? c.Snapshot!.AllNamespaces.Where(ns => !NamespaceScope.IsSystem(ns))).ToHashSet();
+        _namespaceChoice = (Chosen(c) ?? []).ToHashSet();
+        _nsFilter = "";
+        _nsProblem = null;
+        _nsNoAccess = Kube.NoAccess(c.Cluster);
+        _nsAll = c.Snapshot is { AllNamespaces.Count: > 0 } s ? s.AllNamespaces : null;
         _namespacesOpen = true;
+        if (_nsAll is not null)
+            return;
+
+        _nsLoading = true;
+        StateHasChanged();
+        try
+        {
+            _nsAll = await Kube.NamespacesAsync(c.Cluster, _leaving.Token);
+        }
+        catch (Exception ex) when (!_leaving.IsCancellationRequested)
+        {
+            // Can't list them (e.g. namespace-scoped access): names can still be typed in.
+            _nsProblem = KubeErrors.Explain(Explanations, ex, "Listing namespaces", c.Cluster);
+        }
+        finally
+        {
+            _nsLoading = false;
+        }
     }
+
+    /// <summary>Plain text filters by "contains"; text with <c>*</c> is a pattern.</summary>
+    private IEnumerable<string> Shown =>
+        (_nsAll ?? []).Where(ns => string.IsNullOrWhiteSpace(_nsFilter)
+            || (NamespaceScope.IsPattern(_nsFilter) ? NamespaceScope.Matches(_nsFilter.Trim(), ns) : ns.Contains(_nsFilter.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>The filter as a pattern to save: as typed if it has a <c>*</c>, otherwise "anything containing it".</summary>
+    private string? FilterPattern =>
+        string.IsNullOrWhiteSpace(_nsFilter) ? null : NamespaceScope.IsPattern(_nsFilter) ? _nsFilter.Trim() : $"*{_nsFilter.Trim()}*";
+
+    private void TickShown() => _namespaceChoice.UnionWith(Shown);
+
+    private void UntickShown() => _namespaceChoice.ExceptWith(Shown);
 
     private void Toggle(string ns, bool on)
     {
@@ -385,8 +574,11 @@
             _namespaceChoice.Remove(ns);
     }
 
-    private Task SaveNamespacesAsync() =>
-        ChangeNamespacesAsync(s => s.Namespaces[_namespaceCluster!.Key] = _namespaceChoice.Order().ToList());
+    private Task SaveChoiceAsync(IEnumerable<string> choice)
+    {
+        var entries = choice.Order(StringComparer.Ordinal).ToList();
+        return ChangeNamespacesAsync(s => s.Namespaces[_namespaceCluster!.Key] = entries);
+    }
 
     private Task UseDefaultNamespacesAsync() =>
         ChangeNamespacesAsync(s => s.Namespaces.Remove(_namespaceCluster!.Key));

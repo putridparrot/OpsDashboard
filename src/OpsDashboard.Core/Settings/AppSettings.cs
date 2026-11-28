@@ -27,6 +27,12 @@ public sealed class AppSettings
     /// <summary>The query library.</summary>
     public List<Queries.SavedQuery> Queries { get; set; } = [];
 
+    /// <summary>Service names hidden from the services map and its check as known noise (test harnesses, local runs…).</summary>
+    public List<string> HiddenServices { get; set; } = [];
+
+    /// <summary>The Overview's cards, in order; null until first changed, meaning <see cref="Plugins.Board.Defaults"/>.</summary>
+    public List<Plugins.PinnedCard>? OverviewCards { get; set; }
+
     /// <summary>Each plugin's own settings, by plugin id. Read and write them through <see cref="SettingsService"/>.</summary>
     public Dictionary<string, JsonElement> Plugins { get; set; } = [];
 }

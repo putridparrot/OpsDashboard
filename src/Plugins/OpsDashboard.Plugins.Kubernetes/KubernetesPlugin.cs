@@ -42,6 +42,8 @@ public sealed class KubernetesPlugin : IOpsPlugin
         services.AddSingleton<EventArchive>();
         services.AddSingleton<KubernetesService>();
         services.AddSingleton<IMonitorTask, KubernetesCheck>();
+        services.AddSingleton<IChangeFeed, KubernetesChangeFeed>();
+        services.AddSingleton<IOverviewCards, Cards.KubernetesCards>();
         services.AddTransient<LogStreamer>();
         services.AddSingleton<IResourceLinkProvider, KubernetesResourceLinks>();
 

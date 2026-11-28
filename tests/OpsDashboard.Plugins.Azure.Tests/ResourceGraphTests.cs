@@ -98,4 +98,20 @@ public sealed class ResourceGraphTests
         Assert.Equal($"az group show --subscription {Sub1} --name rg-web", discovery.ShowScopeCommand(group));
         Assert.Equal($"az account show --subscription {Sub1}", discovery.ShowScopeCommand(AzureScopes.Subscription(Sub1)));
     }
+
+    [Fact]
+    public void Telemetry_sources_belong_to_their_subscription_but_stay_out_of_resource_queries()
+    {
+        var discovery = new AzureScopeDiscovery(null!);
+        var appInsights = AzureScopes.Telemetry($"/subscriptions/{Sub2}/resourceGroups/monitoring/providers/Microsoft.Insights/components/shop-ai");
+        var group = AzureScopes.ResourceGroup(Sub1, "rg-web");
+
+        Assert.Equal("shop-ai", appInsights.DisplayName);
+        Assert.True(discovery.GetParent(appInsights)!.SameAs(AzureScopes.Subscription(Sub2)));
+        Assert.Equal($"az resource show --ids {appInsights.Id}", discovery.ShowScopeCommand(appInsights));
+        Assert.Null(AzureScopes.SubscriptionIdOf(appInsights));
+        Assert.Equal([Sub1], ResourceGraph.SubscriptionIds([group, appInsights]));
+        Assert.DoesNotContain(Sub2, ResourceGraph.ScopeFilter([group, appInsights]));
+        Assert.Equal([appInsights], AzureScopes.TelemetrySources([group, appInsights]));
+    }
 }

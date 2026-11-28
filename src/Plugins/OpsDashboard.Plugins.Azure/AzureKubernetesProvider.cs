@@ -25,6 +25,18 @@ public sealed class AzureKubernetesProvider(
     public async Task<ProviderResult<IReadOnlyList<KubernetesCluster>>> ListClustersAsync(
         IReadOnlyList<CloudScope> scopes, CancellationToken cancellationToken)
     {
+        // Clusters chosen by name are looked up directly, in their own subscriptions.
+        if (AzureScopes.Clusters(scopes) is { Count: > 0 } chosen)
+        {
+            var subscriptions = chosen.Select(c => AzureScopes.SubscriptionOfResource(c.Id)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var (found, _, _) = await graph.QueryAsync(ResourceGraph.BuildClusterQuery(chosen), subscriptions, 500, cancellationToken);
+            var clusters = found.SelectMany(ResourceGraph.ParseClusters).ToList();
+            var missing = chosen.Where(c => !clusters.Any(k => string.Equals(k.Id, c.Id, StringComparison.OrdinalIgnoreCase)))
+                .Select(c => new BlindSpot("AKS", c.DisplayName ?? c.Id, "This cluster wasn't found: it may have been deleted or renamed, or your sign-in can't see its subscription."))
+                .ToList();
+            return new ProviderResult<IReadOnlyList<KubernetesCluster>>(clusters, missing);
+        }
+
         var (reachable, blindSpots) = await AzureAccess.ReachableAsync(discovery, scopes, "AKS clusters", cancellationToken);
         if (reachable.Count == 0)
             return new ProviderResult<IReadOnlyList<KubernetesCluster>>([], blindSpots);

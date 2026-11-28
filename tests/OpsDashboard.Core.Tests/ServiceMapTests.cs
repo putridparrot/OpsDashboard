@@ -37,6 +37,86 @@ public sealed class ServiceMapTests
     }
 
     [Fact]
+    public void A_handful_of_requests_stopping_is_not_silent()
+    {
+        var verdict = ServiceRules.Judge(TrafficStats.None, T(ServiceRules.MinimumTrafficForSilent - 1));
+
+        Assert.Equal(ServiceHealth.Idle, verdict.Health);
+        Assert.Contains("had only", Assert.Single(verdict.Reasons));
+        Assert.Empty(ServicesCheck.Findings(new ServiceMap([Node("probe", now: TrafficStats.None, before: T(3))], [], Hour)));
+    }
+
+    [Fact]
+    public void Hidden_services_leave_with_their_calls_and_the_dependencies_only_they_used()
+    {
+        var map = new ServiceMap(
+            [Node("web"), Node("load-test"), Node("orders"), Node("sql", ServiceKind.Database), Node("fake-api", ServiceKind.External)],
+            [Edge("web", "orders"), Edge("load-test", "orders"), Edge("orders", "sql"), Edge("load-test", "sql"), Edge("load-test", "fake-api")], Hour);
+
+        var (shown, hidden) = ServiceMapFilter.Without(map, ["LOAD-TEST", "not-there"]);
+
+        Assert.Equal(["load-test"], hidden);
+        Assert.Equal(["web", "orders", "sql"], shown.Nodes.Select(n => n.Id));
+        Assert.DoesNotContain(shown.Edges, e => e.From == "load-test");
+        Assert.Same(map, ServiceMapFilter.Without(map, []).Map);
+    }
+
+    [Fact]
+    public void Hiding_a_service_drops_its_findings_too()
+    {
+        var map = new ServiceMap([Node("load-test", now: T(1000, 900)), Node("web")], [], Hour);
+
+        Assert.Empty(ServicesCheck.Findings(ServiceMapFilter.Without(map, ["load-test"]).Map));
+    }
+
+    [Fact]
+    public void A_picked_call_lights_up_everything_upstream_and_downstream_but_not_side_branches()
+    {
+        // web → gateway → orders → sql, with gateway → email on the side.
+        var map = new ServiceMap(
+            [Node("web"), Node("gateway"), Node("orders"), Node("sql", ServiceKind.Database), Node("email")],
+            [Edge("web", "gateway"), Edge("gateway", "orders"), Edge("orders", "sql"), Edge("gateway", "email")], Hour);
+
+        var (nodes, edges) = ServiceMapFilter.Route(map, map.Edges.Single(e => e.From == "gateway" && e.To == "orders"));
+
+        Assert.Equal(["gateway", "orders", "sql", "web"], nodes.Order());
+        Assert.DoesNotContain("email", nodes);
+        Assert.Equal(3, edges.Count);
+        Assert.DoesNotContain(map.Edges.Single(e => e.To == "email").Id, edges);
+    }
+
+    [Fact]
+    public void Routes_survive_call_loops()
+    {
+        var map = new ServiceMap([Node("a"), Node("b")], [Edge("a", "b"), Edge("b", "a")], Hour);
+
+        Assert.Equal(["a", "b"], ServiceMapFilter.Route(map, map.Edges[0]).Nodes.Order());
+    }
+
+    [Theory]
+    [InlineData("localhost", true)]
+    [InlineData("127.0.0.1", true)]
+    [InlineData("[::1]", true)]
+    [InlineData("api.localhost", true)]
+    [InlineData("orders.shop.svc.cluster.local", false)]
+    [InlineData("contoso.azurewebsites.net", false)]
+    public void Local_hosts_are_recognised(string host, bool local) => Assert.Equal(local, ServiceIdentity.IsLocal(host));
+
+    [Fact]
+    public void Identity_spots_unnamed_services_local_runs_and_mixed_versions()
+    {
+        var identity = new ServiceIdentity(
+            [new ServiceInstance("orders-7d9f-x2kqp", 900, null) { Versions = ["1.4.0"] }, new ServiceInstance("LAPTOP-42", 30, null) { Versions = ["1.5.0-dev"] }],
+            [("orders.shop.local", 900), ("localhost", 30)], []);
+
+        Assert.True(identity.RunsLocally);
+        Assert.True(identity.MixedVersions);
+        Assert.True(ServiceIdentity.IsUnnamed("unknown_service:dotnet"));
+        Assert.False(ServiceIdentity.IsUnnamed("orders-api"));
+        Assert.False(new ServiceIdentity([], [("orders.shop.local", 1)], []).RunsLocally);
+    }
+
+    [Fact]
     public void Reasons_compare_with_the_previous_window()
     {
         var verdict = ServiceRules.Judge(T(1000, 0, 1800), T(1000, 0, 300));

@@ -121,7 +121,7 @@ public sealed class LogStreamer(KubernetesService kubernetes, KubeClientFactory 
     }
 
     private Func<string, bool> Scope(KubernetesCluster cluster) =>
-        NamespaceScope.For(settings.Plugin<KubernetesSettings>(KubernetesPlugin.PluginId).Namespaces.GetValueOrDefault(ClusterKeys.Of(cluster)));
+        NamespaceScope.For(WatchedNamespaces.For(settings, cluster));
 
     private async Task DiscoverLoopAsync(IReadOnlyList<EnvironmentDefinition> environments, bool onlyNew, CancellationToken cancellationToken)
     {
@@ -132,7 +132,7 @@ public sealed class LogStreamer(KubernetesService kubernetes, KubeClientFactory 
             {
                 var clusters = await kubernetes.ClustersAsync(environments, cancellationToken);
                 await Task.WhenAll(clusters.Clusters.Select(c => DiscoverAsync(c, first ? (onlyNew ? 0 : InitialTail) : JoinTail, cancellationToken)));
-                Searched = clusters.Clusters.Select(c => $"{c.Name} ({NamespaceScope.Describe(settings.Plugin<KubernetesSettings>(KubernetesPlugin.PluginId).Namespaces.GetValueOrDefault(ClusterKeys.Of(c)))})").ToList();
+                Searched = clusters.Clusters.Select(c => $"{c.Name} ({NamespaceScope.Describe(WatchedNamespaces.For(settings, c))})").ToList();
                 LastDiscovery = DateTimeOffset.UtcNow;
                 first = false;
                 await Task.Delay(DiscoveryInterval, cancellationToken);

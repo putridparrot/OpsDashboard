@@ -22,6 +22,45 @@ public sealed class AppInsightsMapTests
     private static readonly Dictionary<string, string> Sites = new(StringComparer.OrdinalIgnoreCase) { ["web-frontend"] = "app,linux", ["email-func"] = "functionapp" };
 
     [Fact]
+    public void Identity_reads_instances_hosts_and_clues()
+    {
+        var identity = AppInsightsMap.Identity(
+            Rows(Row(("cloud_RoleInstance", "LAPTOP-42"), ("items", "30"), ("lastSeen", "2026-11-02 09:15:00"), ("versions", "[\"1.5.0-dev\"]"), ("sdks", "[\"otel1.9.0\"]")),
+                Row(("cloud_RoleInstance", "orders-7d9f8c6b5d-x2kqp"), ("items", "900"), ("lastSeen", null), ("versions", "[\"1.4.0\"]"), ("sdks", "[]"))),
+            Rows(Row(("host", "localhost"), ("requests", "30")), Row(("host", ""), ("requests", "5"))),
+            Rows(Row(("key", "host.name"), ("values", "LAPTOP-42"))));
+
+        Assert.Equal(["orders-7d9f8c6b5d-x2kqp", "LAPTOP-42"], identity.Instances.Select(i => i.Name));
+        Assert.Equal(new DateTimeOffset(2026, 11, 2, 9, 15, 0, TimeSpan.Zero), identity.Instances[1].LastSeen);
+        Assert.Equal(["otel1.9.0"], identity.Instances[1].Sdks);
+        Assert.Equal([("localhost", 30L)], identity.Hosts);
+        Assert.True(identity.RunsLocally && identity.MixedVersions);
+        Assert.Equal([("host.name", "LAPTOP-42")], identity.Clues);
+    }
+
+    [Fact]
+    public void Telemetry_with_no_service_name_is_shown_not_dropped()
+    {
+        var map = AppInsightsMap.Build(Ai, Rows(Service("", "now", 20000, 10, 200)), Rows(Call("", null, "sql-prod.database.windows.net | ordersdb", "SQL", "now", 500)), Sites, Hour);
+
+        var unnamed = map.Nodes.Single(n => n.Kind == ServiceKind.Service);
+        Assert.Equal(ServiceIdentity.NoName, unnamed.Name);
+        Assert.Equal(20000, unnamed.Now.Count);
+        Assert.Single(map.Edges, e => e.From == ServiceIdentity.NoName);
+        Assert.Contains("cloud_RoleName == ''", AppInsightsMap.OperationsQuery(ServiceIdentity.NoName, Hour));
+    }
+
+    [Fact]
+    public void Identity_queries_are_for_the_one_service()
+    {
+        foreach (var kql in new[] { AppInsightsMap.InstancesQuery("o'rders", Hour), AppInsightsMap.HostsQuery("o'rders", Hour), AppInsightsMap.CluesQuery("o'rders", Hour) })
+        {
+            Assert.Contains(@"cloud_RoleName == 'o\'rders'", kql);
+            Assert.Contains("ago(60m)", kql);
+        }
+    }
+
+    [Fact]
     public void Services_get_now_and_before_stats_and_where_they_run()
     {
         var map = AppInsightsMap.Build(Ai, Rows(

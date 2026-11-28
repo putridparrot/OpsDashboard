@@ -1,0 +1,38 @@
+@using OpsDashboard.Core.Alerts
+@inject AlertService Alerts
+@inject TimeProvider Time
+
+@if (Alerts.Latest is not { } latest)
+{
+    <p class="od-muted">Not read yet.</p>
+}
+else
+{
+    var firing = latest.Groups.Where(g => g.StillFiring && Time.GetUtcNow() - g.Last <= AlertRules.MaxFindingAge).ToList();
+    @if (firing.Count == 0)
+    {
+        <p class="od-good">No alert is firing.</p>
+    }
+    else
+    {
+        <ul class="od-list">
+            @foreach (var g in firing.Take(6))
+            {
+                <li>
+                    <SeverityBadge Severity="g.Severity" />
+                    <a href="@AlertLinks.Page(g.Current.Provider, g.Current.Name)">@g.Current.Name</a>
+                    <span class="od-muted od-small">@g.Current.TargetDisplay · @g.Count×</span>
+                </li>
+            }
+        </ul>
+        @if (firing.Count > 6)
+        {
+            <span class="od-small">and @(firing.Count - 6) more</span>
+        }
+    }
+    <p class="od-muted od-small">Read @TimeText.Ago(latest.At, Time.GetUtcNow())</p>
+}
+
+@code {
+    [Parameter] public string? Key { get; set; }
+}

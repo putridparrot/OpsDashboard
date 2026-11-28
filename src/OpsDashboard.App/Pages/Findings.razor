@@ -4,6 +4,9 @@
 @inject TimeProvider Time
 
 <PageHeader Title="Findings" Description="Problems raised by background checks, de-duplicated.">
+    <Actions>
+        <PinToOverview Type=".OpenFindings" Title="Open findings" />
+    </Actions>
     <WhatItShows>
         <p>Every problem a background check has reported, with when it was first and last seen, how many runs saw it,
             and the likely cause. Mute or resolve affects only this app; nothing is changed in the cloud.</p>

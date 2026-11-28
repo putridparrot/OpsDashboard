@@ -1,0 +1,41 @@
+@* One service's health and its calls, from the background check's latest map. Key: the service's id on the map. *@
+@inject ServiceMapService Services
+@inject TimeProvider Time
+
+@if (Services.Latest is not { } latest)
+{
+    <p class="od-muted">Not read yet: it fills in after the Services check's first run.</p>
+}
+else if (latest.Map.Nodes.FirstOrDefault(n => string.Equals(n.Id, Key, StringComparison.OrdinalIgnoreCase)) is not { } node)
+{
+    <p class="od-warn">Not on the map in the last hour: no telemetry from it, or it's hidden as noise.</p>
+}
+else
+{
+    var verdict = ServiceRules.Judge(node);
+    var badCalls = latest.Map.Edges.Where(e => (e.From == node.Id || e.To == node.Id) && ServiceRules.Judge(e.Now, e.Before).Health is ServiceHealth.Failing or ServiceHealth.Degraded).ToList();
+    <p>
+        <span class="od-health-pill od-h-@verdict.Health.ToString().ToLowerInvariant()">@verdict.Health</span>
+        <span class="od-small">@string.Join("; ", verdict.Reasons)</span>
+    </p>
+    <p class="od-small">
+        @node.Now.Count.ToString("N0") requests · @node.Now.FailureRate.ToString("P1") failed@(node.Now.P95Ms is { } p95 ? $" · p95 {p95:N0} ms" : "")
+        <span class="od-muted"> (before: @node.Before.Count.ToString("N0"), @node.Before.FailureRate.ToString("P1"))</span>
+    </p>
+    @if (badCalls.Count > 0)
+    {
+        <ul class="od-list">
+            @foreach (var e in badCalls.Take(4))
+            {
+                <li class="od-small">Calls @(e.From == node.Id ? $"to {Name(latest.Map, e.To)}" : $"from {Name(latest.Map, e.From)}"): @string.Join("; ", ServiceRules.Judge(e.Now, e.Before).Reasons)</li>
+            }
+        </ul>
+    }
+    <p class="od-muted od-small">Read @TimeText.Ago(latest.At, Time.GetUtcNow())</p>
+}
+
+@code {
+    [Parameter] public string? Key { get; set; }
+
+    private static string Name(ServiceMap map, string id) => map.Nodes.FirstOrDefault(n => n.Id == id)?.Name ?? id;
+}

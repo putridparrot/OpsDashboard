@@ -1,0 +1,31 @@
+@inject FindingService Findings
+@inject TimeProvider Time
+
+@{
+    var open = Findings.Open();
+}
+@if (open.Count == 0)
+{
+    <p class="od-good">Nothing open.</p>
+}
+else
+{
+    <ul class="od-list">
+        @foreach (var f in open.Take(6))
+        {
+            <li>
+                <SeverityBadge Severity="f.Severity" />
+                <a href="findings?key=@Uri.EscapeDataString(f.Key)">@f.Title</a>
+                <span class="od-muted od-small">since @TimeText.Ago(f.FirstSeen, Time.GetUtcNow())</span>
+            </li>
+        }
+    </ul>
+    @if (open.Count > 6)
+    {
+        <a class="od-small" href="findings">All @open.Count open findings</a>
+    }
+}
+
+@code {
+    [Parameter] public string? Key { get; set; }
+}

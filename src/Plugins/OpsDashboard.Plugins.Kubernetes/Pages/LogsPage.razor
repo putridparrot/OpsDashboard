@@ -36,9 +36,10 @@
     {
         <FluentButton Appearance="Appearance.Accent" Disabled="string.IsNullOrWhiteSpace(_state.Match)" OnClick="StartAsync">Follow</FluentButton>
     }
-    <FluentButton Appearance="Appearance.Lightweight" IconStart="@(new Icons.Regular.Size16.ArrowClockwise())" Loading="_loadingTargets"
+    <FluentButton Appearance="Appearance.Lightweight" IconStart="@(new Icons.Regular.Size16.ArrowClockwise())" Disabled="_loadingTargets"
                   Title="Reload the workload and pod suggestions" OnClick="LoadTargetsAsync" />
 </div>
+<ProgressLine Show="_loadingTargets" />
 
 <BlindSpotList Items="Streamer.Problems" />
 

@@ -8,6 +8,15 @@ using OpsDashboard.Core.Providers;
 
 namespace OpsDashboard.Plugins.Kubernetes.Clusters;
 
+/// <summary>An API server's answer to a GET: its status and body.</summary>
+public sealed record KubeResponse(int Status, string Body)
+{
+    public bool Ok => Status is >= 200 and < 300;
+
+    /// <summary>The failure as an exception to explain, created but not thrown.</summary>
+    public KubeApiException Error(string path) => new(Status, path, KubeErrors.StatusMessage(Body));
+}
+
 /// <summary>One API client per cluster, built from the provider's connection (cloud identity) or a kubeconfig context.</summary>
 public sealed class KubeClientFactory(IEnumerable<IKubernetesClusterProvider> providers) : IDisposable
 {
@@ -65,10 +74,13 @@ public sealed class KubeClientFactory(IEnumerable<IKubernetesClusterProvider> pr
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<k8s.Kubernetes, RawRequestHandler> _raw = new();
 
     /// <summary>
-    /// A GET with a caller-chosen Accept header (e.g. metadata only), sent through the client's own pipeline so its
-    /// TLS settings, client certificate and credentials all apply.
+    /// A GET (optionally with an Accept header, e.g. metadata only) sent through the client's own pipeline, so its
+    /// TLS settings, client certificate and credentials all apply. It reports the status instead of throwing on a
+    /// refusal or missing API. Listing with
+    /// namespace-scoped access meets many 403s; as exceptions they cost time, and under a debugger each one pauses
+    /// the whole app, UI included. Only a failure to reach the server at all throws.
     /// </summary>
-    public async Task<string> GetRawAsync(k8s.Kubernetes client, string path, string accept, CancellationToken cancellationToken)
+    public async Task<KubeResponse> GetAsync(k8s.Kubernetes client, string path, CancellationToken cancellationToken, string accept = "application/json")
     {
         if (!_raw.TryGetValue(client, out var handler))
             throw new InvalidOperationException("That client wasn't created by this factory.");
@@ -79,8 +91,7 @@ public sealed class KubeClientFactory(IEnumerable<IKubernetesClusterProvider> pr
             await credentials.ProcessHttpRequestAsync(request, cancellationToken);
 
         using var response = await handler.SendRawAsync(request, cancellationToken);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadAsStringAsync(cancellationToken);
+        return new KubeResponse((int)response.StatusCode, await response.Content.ReadAsStringAsync(cancellationToken));
     }
 
     /// <summary>Sits in the client's handler chain only so requests can be sent through the rest of it.</summary>

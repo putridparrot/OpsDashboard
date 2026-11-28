@@ -18,28 +18,46 @@ internal static class HelmRecords
 
     public static async Task<IReadOnlyList<HelmRelease>> ReadAsync(
         KubeClientFactory clients, k8s.Kubernetes client, IReadOnlyList<string> namespaces, KubernetesCluster cluster, List<BlindSpot> blindSpots,
-        ExplanationEngine explanations, CancellationToken cancellationToken)
+        ExplanationEngine explanations, RefusalMemory refusals, CancellationToken cancellationToken)
     {
+        const string What = "helm";
+        var key = ClusterKeys.Of(cluster);
         try
         {
-            var all = await clients.GetRawAsync(client, $"api/v1/secrets?labelSelector={Selector}", MetadataOnly, cancellationToken);
-            return Releases(Parse(all).Where(r => namespaces.Contains(r.Namespace)));
-        }
-        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Forbidden && namespaces.Count > 0)
-        {
-            var records = new List<Record>();
-            foreach (var ns in namespaces)
+            if (refusals.Known(key, What, RefusalMemory.ClusterWide) is null)
             {
+                var path = $"api/v1/secrets?labelSelector={Selector}";
+                var all = await clients.GetAsync(client, path, cancellationToken, MetadataOnly);
+                if (all.Ok)
+                    return Releases(Parse(all.Body).Where(r => namespaces.Contains(r.Namespace)));
+                if (all.Status != 403 || namespaces.Count == 0)
+                    throw all.Error(path); // reported below as a blind spot
+                refusals.Remember(key, What, RefusalMemory.ClusterWide, all.Error(path));
+            }
+            if (namespaces.Count == 0)
+                return [];
+
+            // In parallel, a few at a time: each call can take seconds on a cluster that checks access with Azure RBAC.
+            using var slots = new SemaphoreSlim(6);
+            var perNamespace = await Task.WhenAll(namespaces.Where(ns => refusals.Known(key, What, ns) is null).Select(async ns =>
+            {
+                await slots.WaitAsync(cancellationToken);
                 try
                 {
-                    records.AddRange(Parse(await clients.GetRawAsync(client, $"api/v1/namespaces/{Uri.EscapeDataString(ns)}/secrets?labelSelector={Selector}", MetadataOnly, cancellationToken)));
-                }
-                catch (HttpRequestException inner) when (inner.StatusCode == System.Net.HttpStatusCode.Forbidden)
-                {
+                    var path = $"api/v1/namespaces/{Uri.EscapeDataString(ns)}/secrets?labelSelector={Selector}";
+                    var response = await clients.GetAsync(client, path, cancellationToken, MetadataOnly);
+                    if (response.Ok)
+                        return Parse(response.Body);
                     // Not allowed to list Secrets here: Helm releases in this namespace aren't shown.
+                    refusals.Remember(key, What, ns, response.Error(path));
+                    return [];
                 }
-            }
-            return Releases(records);
+                finally
+                {
+                    slots.Release();
+                }
+            }));
+            return Releases(perNamespace.SelectMany(r => r));
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {

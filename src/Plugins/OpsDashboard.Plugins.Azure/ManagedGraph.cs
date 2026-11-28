@@ -23,7 +23,7 @@ internal static class ManagedGraph
         | project id, name, type, location, resourceGroup, sku, zones,
             version = tostring(p.redisVersion), host = tostring(p.hostName), port = toint(p.port), sslPort = toint(p.sslPort),
             nonSsl = tobool(p.enableNonSslPort), minTls = tostring(p.minimumTlsVersion), publicNetwork = tostring(p.publicNetworkAccess),
-            privateEndpoints = array_length(p.privateEndpointConnections), shards = toint(p.shardCount),
+            privateEndpoints = array_length(p.privateEndpointConnections), shardCount = toint(p.shardCount),
             replicas = toint(p.replicasPerMaster), config = p.redisConfiguration, state = tostring(p.provisioningState)
         | order by name asc
         """.Replace("\r", "");
@@ -63,7 +63,7 @@ internal static class ManagedGraph
                 MinimumTls = Str(row, "minTls"),
                 Version = Str(row, "version"),
                 Sku = skuName is null ? null : $"{skuName}{(family is null ? "" : $" {family}{capacity}")}",
-                Shards = Int(row, "shards"),
+                Shards = Int(row, "shardCount"), // "shards" is a reserved word in KQL
                 Replicas = managed ? null : skuName is "Basic" ? 0 : Int(row, "replicas") ?? 1,
                 PublicNetworkAccess = Str(row, "publicNetwork"),
                 PrivateEndpoints = Int(row, "privateEndpoints") ?? 0,
@@ -225,7 +225,7 @@ internal static class ManagedGraph
 
     private static int? Int(JsonElement e, string name) => int.TryParse(Str(e, name), out var i) ? i : null;
 
-    private static bool? Bool(JsonElement e, string name) => Str(e, name) switch { "true" => true, "false" => false, _ => null };
+    private static bool? Bool(JsonElement e, string name) => Str(e, name) switch { "true" or "1" => true, "false" or "0" => false, _ => null }; // tobool() columns come as 1/0
 
     private static double Num(IReadOnlyDictionary<string, string?> row, string column) =>
         double.TryParse(row.GetValueOrDefault(column), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;

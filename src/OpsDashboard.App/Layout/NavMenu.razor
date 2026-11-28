@@ -1,10 +1,11 @@
 @implements IDisposable
 @inject PluginCatalog Plugins
 @inject FindingService Findings
+@inject OpsDashboard.Core.BlindSpots.BlindSpotService BlindSpots
 @inject NavigationManager Nav
 
 <nav class="od-nav" aria-label="Main">
-    <FluentNavMenu Width="220" Title="Main menu">
+    <FluentNavMenu Width="248" Title="Main menu">
         <FluentNavLink Href="" Match="NavLinkMatch.All" Icon="@(new Icons.Regular.Size20.Board())">Overview</FluentNavLink>
         <FluentNavLink Href="findings" Match="@MatchFor("findings")" Icon="@(new Icons.Regular.Size20.Warning())">
             Findings
@@ -13,10 +14,19 @@
                 <span class="od-count">@_openFindings</span>
             }
         </FluentNavLink>
+        <FluentNavLink Href="timeline" Match="@MatchFor("timeline")" Icon="@(new Icons.Regular.Size20.Timeline())">Timeline</FluentNavLink>
+        <FluentNavLink Href="blind-spots" Match="@MatchFor("blind-spots")" Icon="@(new Icons.Regular.Size20.EyeOff())">
+            Blind spots
+            @if (_blindSpots > 0)
+            {
+                <span class="od-count">@_blindSpots</span>
+            }
+        </FluentNavLink>
         @foreach (var item in Plugins.NavItems)
         {
             <FluentNavLink Href="@item.Href" Match="@MatchFor(item.Href)" Icon="@NavIcons.Resolve(item.Icon)">@item.Title</FluentNavLink>
         }
+        <FluentNavLink Href="checks" Match="@MatchFor("checks")" Icon="@(new Icons.Regular.Size20.CalendarClock())">Background checks</FluentNavLink>
         <FluentNavLink Href="plugins" Match="@MatchFor("plugins")" Icon="@(new Icons.Regular.Size20.PuzzlePiece())">Plugins</FluentNavLink>
         <FluentNavLink Href="settings" Match="@MatchFor("settings")" Icon="@(new Icons.Regular.Size20.Settings())">Settings</FluentNavLink>
     </FluentNavMenu>
@@ -24,8 +34,9 @@
 
 @code {
     private int _openFindings;
+    private int _blindSpots;
 
-    private IEnumerable<string> Hrefs => Plugins.NavItems.Select(n => n.Href).Concat(["findings", "plugins", "settings"]);
+    private IEnumerable<string> Hrefs => Plugins.NavItems.Select(n => n.Href).Concat(["findings", "timeline", "blind-spots", "checks", "plugins", "settings"]);
 
     /// <summary>
     /// Only the most specific menu item for this page matches by prefix; the rest must match exactly. Otherwise
@@ -39,9 +50,17 @@
     protected override void OnInitialized()
     {
         _openFindings = Findings.Open().Count;
+        _blindSpots = BlindSpots.Current().Count;
         Findings.Changed += OnFindingsChanged;
+        BlindSpots.Changed += OnBlindSpotsChanged;
         Nav.LocationChanged += OnLocationChanged;
     }
+
+    private void OnBlindSpotsChanged() => InvokeAsync(() =>
+    {
+        _blindSpots = BlindSpots.Current().Count;
+        StateHasChanged();
+    });
 
     private void OnFindingsChanged() => InvokeAsync(() =>
     {
@@ -54,6 +73,7 @@
     public void Dispose()
     {
         Findings.Changed -= OnFindingsChanged;
+        BlindSpots.Changed -= OnBlindSpotsChanged;
         Nav.LocationChanged -= OnLocationChanged;
     }
 }

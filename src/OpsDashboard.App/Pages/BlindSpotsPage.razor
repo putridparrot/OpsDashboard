@@ -1,0 +1,110 @@
+@page "/blind-spots"
+@using OpsDashboard.Core.BlindSpots
+@implements IDisposable
+@inject BlindSpotService BlindSpots
+@inject MonitorScheduler Scheduler
+@inject TimeProvider Time
+
+<PageHeader Title="Blind spots" Description="What the app can't see right now. No findings from these doesn't mean they're fine: nothing is looking at them.">
+    <Actions>
+        <PinToOverview Type=".BlindSpots" Title="Blind spots" />
+    </Actions>
+    <WhatItShows>
+        <p>From the background checks' latest runs: checks that fail outright, checks that should have run by now, and
+            the things a check ran but couldn't reach or read (a missing permission, a namespace you can't read, a private
+            network, a sign-in that needs renewing). Each says how long it's lasted, since the app started.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Every check reports what it couldn't see alongside its findings; this page gathers them and removes repeats
+            (two checks reading the same subscription). Gaps you chose (namespaces you can't read but didn't pick, nodes
+            with namespace-scoped access) are notes on their pages, not blind spots. Checks only run while the app is
+            open, so after it's been closed for a while some show as not running until their next run.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <p>Open a blind spot's "Why?" for the command that shows the same problem.</p>
+    </SeeItYourself>
+</PageHeader>
+
+@if (_spots.Count == 0)
+{
+    <FluentMessageBar Intent="MessageIntent.Success" AllowDismiss="false" Title="No blind spots">
+        Every background check ran and could see everything it looks at.
+    </FluentMessageBar>
+}
+else
+{
+    @foreach (var group in _spots.GroupBy(s => s.Kind))
+    {
+        <section>
+            <h2>@Heading(group.Key) (@group.Count())</h2>
+            <p class="od-muted">@Explain(group.Key)</p>
+            <div class="od-findings">
+                @foreach (var spot in group)
+                {
+                    <article class="od-finding" @key="spot.Key">
+                        <div class="od-finding-head">
+                            <span class="od-health od-health-@(group.Key == BlindSpotKind.Partial ? "degraded" : "failing")"></span>
+                            <span class="od-finding-title">@spot.Source: @spot.What</span>
+                            <span class="od-muted od-small" title="@spot.Since.ToLocalTime().ToString("F")">since @TimeText.Ago(spot.Since, Now) · @spot.CheckName</span>
+                        </div>
+                        <div class="od-finding-body">
+                            <p>@spot.Reason</p>
+                            <WhyPanel Explanation="spot.Explanation" />
+                            <FluentButton Appearance="Appearance.Lightweight" Disabled="_running.Contains(spot.CheckId)" OnClick="() => RunAsync(spot.CheckId)">Run @spot.CheckName now</FluentButton>
+                            <ProgressLine Show="_running.Contains(spot.CheckId)" />
+                        </div>
+                    </article>
+                }
+            </div>
+        </section>
+    }
+}
+
+@code {
+    private IReadOnlyList<CurrentBlindSpot> _spots = [];
+    private readonly HashSet<string> _running = [];
+
+    private DateTimeOffset Now => Time.GetUtcNow();
+
+    protected override void OnInitialized()
+    {
+        _spots = BlindSpots.Current();
+        BlindSpots.Changed += OnChanged;
+    }
+
+    private async Task RunAsync(string checkId)
+    {
+        _running.Add(checkId);
+        try
+        {
+            await Task.Run(() => Scheduler.RunNowAsync(checkId, CancellationToken.None));
+        }
+        finally
+        {
+            _running.Remove(checkId);
+            _spots = BlindSpots.Current();
+        }
+    }
+
+    private static string Heading(BlindSpotKind kind) => kind switch
+    {
+        BlindSpotKind.Failing => "Checks failing",
+        BlindSpotKind.Overdue => "Checks not running",
+        _ => "Couldn't check",
+    };
+
+    private static string Explain(BlindSpotKind kind) => kind switch
+    {
+        BlindSpotKind.Failing => "These background checks fail outright, so they check nothing until fixed.",
+        BlindSpotKind.Overdue => "These should have run by now. Checks only run while the app is open.",
+        _ => "These checks ran, but couldn't reach or read some things, so nothing is looking at them.",
+    };
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        _spots = BlindSpots.Current();
+        StateHasChanged();
+    });
+
+    public void Dispose() => BlindSpots.Changed -= OnChanged;
+}

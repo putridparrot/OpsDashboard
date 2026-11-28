@@ -38,6 +38,7 @@ public sealed class AppStartup : IAsyncDisposable
         services.AddSingleton(host);
         services.AddSingleton<Core.Providers.IExternalLinks, ExternalLinks>();
         services.AddSingleton<ProblemNotifier>();
+        services.AddSingleton<IOverviewCards, Cards.AppCards>();
         services.AddOpsDashboardCore(Database, Plugins);
     }
 

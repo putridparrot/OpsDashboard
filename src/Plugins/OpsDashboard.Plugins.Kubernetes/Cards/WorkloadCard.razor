@@ -1,0 +1,53 @@
+@* One workload's health, from the latest read of its cluster. Key: see KubernetesCards.WorkloadKey. *@
+@using OpsDashboard.Plugins.Kubernetes.Analysis
+@inject KubernetesService Kube
+@inject TimeProvider Time
+
+@{
+    var parsed = KubernetesCards.ParseWorkloadKey(Key);
+    var latest = parsed is { } k ? Kube.LatestViews().FirstOrDefault(v => v.View.Key == k.Cluster) : default;
+}
+@if (parsed is not { } key)
+{
+    <p class="od-muted">This card doesn't say which workload it's for.</p>
+}
+else if (latest.View is null)
+{
+    <p class="od-muted">Not read yet: it fills in after the Kubernetes check or page reads its cluster.</p>
+}
+else if (latest.View.Error is { } error)
+{
+    <p class="od-bad">Can't read @latest.View.Cluster.Name: @error.Summary</p>
+}
+else if (latest.View.Workloads.FirstOrDefault(w => w.Ref == key.Workload) is not { } w)
+{
+    <p class="od-warn">Not found in @latest.View.Cluster.Name: it may have been deleted, or its namespace isn't watched any more.</p>
+}
+else
+{
+    var problems = latest.View.Problems.Where(p => p.Workload == key.Workload).OrderByDescending(p => p.Severity).ToList();
+    <p>
+        <span class="od-health od-health-@w.Health.ToString().ToLowerInvariant()" title="@w.Health"></span>
+        <strong>@w.Ready / @w.Desired ready</strong>
+        @if (w.Restarts > 0)
+        {
+            <span class="od-warn"> · @w.Restarts restarts</span>
+        }
+        <span class="od-muted od-small"> · @latest.View.Cluster.Name · @w.Ref.Namespace</span>
+    </p>
+    <p class="od-small od-muted">@string.Join(", ", w.Images)</p>
+    @if (problems.Count > 0)
+    {
+        <ul class="od-list">
+            @foreach (var p in problems.Take(4))
+            {
+                <li><SeverityBadge Severity="p.Severity" /> @p.Title</li>
+            }
+        </ul>
+    }
+    <p class="od-muted od-small">Read @TimeText.Ago(latest.At, Time.GetUtcNow())</p>
+}
+
+@code {
+    [Parameter] public string? Key { get; set; }
+}
