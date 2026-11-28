@@ -38,6 +38,20 @@ public sealed class SnapshotService(KubeClientFactory clients, SettingsService s
             ? known.Namespaces
             : new HashSet<string>();
 
+    /// <summary>
+    /// Just the pods in the watched namespaces, with the same per-namespace fallback and access memory as a full read:
+    /// for live logs, which looks for new pods every few seconds.
+    /// </summary>
+    /// <exception cref="ExplainedException">The cluster couldn't be reached.</exception>
+    public async Task<(IReadOnlyList<V1Pod> Pods, IReadOnlyList<BlindSpot> BlindSpots)> PodsAsync(KubernetesCluster cluster, CancellationToken cancellationToken)
+    {
+        var client = await clients.GetAsync(cluster, cancellationToken);
+        var chosen = WatchedNamespaces.For(settings, cluster);
+        var blindSpots = new List<BlindSpot>();
+        var read = await ReadPodsAsync(cluster, client, chosen, NamespaceScope.For(chosen), blindSpots, [], cancellationToken);
+        return (read.Pods, blindSpots);
+    }
+
     public async Task<ClusterSnapshot> TakeAsync(KubernetesCluster cluster, CancellationToken cancellationToken)
     {
         var client = await clients.GetAsync(cluster, cancellationToken);
@@ -46,6 +60,57 @@ public sealed class SnapshotService(KubeClientFactory clients, SettingsService s
         var blindSpots = new List<BlindSpot>();
         var notes = new List<string>();
 
+        var (allNamespaces, namespaces, gather, pods, nodes) = await ReadPodsAsync(cluster, client, chosen, inScope, blindSpots, notes, cancellationToken, readNodes: true);
+        var deployments = gather.Namespaced<V1DeploymentList, V1Deployment>("deployments", "apis/apps/v1", "deployments", l => l.Items);
+        var statefulSets = gather.Namespaced<V1StatefulSetList, V1StatefulSet>("stateful sets", "apis/apps/v1", "statefulsets", l => l.Items);
+        var daemonSets = gather.Namespaced<V1DaemonSetList, V1DaemonSet>("daemon sets", "apis/apps/v1", "daemonsets", l => l.Items);
+        var replicaSets = gather.Namespaced<V1ReplicaSetList, V1ReplicaSet>("replica sets", "apis/apps/v1", "replicasets", l => l.Items);
+        var jobs = gather.Namespaced<V1JobList, V1Job>("jobs", "apis/batch/v1", "jobs", l => l.Items);
+        var cronJobs = gather.Namespaced<V1CronJobList, V1CronJob>("cron jobs", "apis/batch/v1", "cronjobs", l => l.Items);
+        var autoscalers = gather.Namespaced<V2HorizontalPodAutoscalerList, V2HorizontalPodAutoscaler>("autoscalers", "apis/autoscaling/v2", "horizontalpodautoscalers", l => l.Items);
+        var events = gather.Namespaced<Corev1EventList, Corev1Event>("events", "api/v1", "events", l => l.Items, includeClusterScoped: true);
+        var ingresses = gather.Namespaced<V1IngressList, V1Ingress>("ingresses", "apis/networking.k8s.io/v1", "ingresses", l => l.Items);
+        var services = gather.Namespaced<V1ServiceList, V1Service>("services", "api/v1", "services", l => l.Items);
+        var endpointSlices = gather.Namespaced<V1EndpointSliceList, V1EndpointSlice>("endpoint slices", "apis/discovery.k8s.io/v1", "endpointslices", l => l.Items);
+        var routes = HttpRoutesAsync(clients, client, inScope, gather, blindSpots, cluster, cancellationToken);
+        var helm = HelmRecords.ReadAsync(clients, client, gather.Readable, cluster, blindSpots, explanations, _refusals, cancellationToken);
+
+        await Task.WhenAll(nodes, deployments, statefulSets, daemonSets, replicaSets, jobs, cronJobs, autoscalers, events,
+            ingresses, services, endpointSlices, routes, helm);
+
+        return new ClusterSnapshot(cluster, time.GetUtcNow())
+        {
+            AllNamespaces = allNamespaces,
+            Namespaces = namespaces,
+            Nodes = nodes.Result,
+            Pods = pods,
+            Deployments = deployments.Result,
+            StatefulSets = statefulSets.Result,
+            DaemonSets = daemonSets.Result,
+            ReplicaSets = replicaSets.Result,
+            Jobs = jobs.Result,
+            CronJobs = cronJobs.Result,
+            Autoscalers = autoscalers.Result,
+            Events = events.Result,
+            Ingresses = ingresses.Result,
+            Services = services.Result,
+            EndpointSlices = endpointSlices.Result,
+            HttpRoutes = routes.Result,
+            HelmReleases = helm.Result,
+            BlindSpots = blindSpots.ToList(),
+            Notes = notes.ToList(),
+        };
+    }
+
+    /// <summary>
+    /// The namespaces in scope and their pods: the part of a read every caller needs, and the part that learns which
+    /// namespaces are open to you. Nodes (if asked) are read alongside, being independent of namespace access.
+    /// </summary>
+    /// <exception cref="ExplainedException">The cluster couldn't be reached.</exception>
+    private async Task<(IReadOnlyList<string> AllNamespaces, IReadOnlyList<string> Namespaces, Gatherer Gather, IReadOnlyList<V1Pod> Pods, Task<IReadOnlyList<V1Node>> Nodes)> ReadPodsAsync(
+        KubernetesCluster cluster, k8s.Kubernetes client, IReadOnlyCollection<string>? chosen, Func<string, bool> inScope,
+        List<BlindSpot> blindSpots, List<string> notes, CancellationToken cancellationToken, bool readNodes = false)
+    {
         // Listing namespaces doubles as the connectivity check: if this fails for any reason other than
         // permissions, the cluster is unreachable and there's no point trying the rest.
         IReadOnlyList<string> allNamespaces;
@@ -87,8 +152,10 @@ public sealed class SnapshotService(KubeClientFactory clients, SettingsService s
             blindSpots, notes, _refusals, explanations, cancellationToken);
 
         // Namespace-scoped access normally can't list nodes: that's a note, not a gap.
-        var nodes = gather.ClusterWide<V1NodeList, V1Node>("nodes", "api/v1/nodes", l => l.Items,
-            whenForbidden: "Node health isn't checked: your access doesn't include listing nodes (usual with namespace-scoped access).");
+        var nodes = readNodes
+            ? gather.ClusterWide<V1NodeList, V1Node>("nodes", "api/v1/nodes", l => l.Items,
+                whenForbidden: "Node health isn't checked: your access doesn't include listing nodes (usual with namespace-scoped access).")
+            : Task.FromResult<IReadOnlyList<V1Node>>([]);
 
         // Pods first, on their own. With namespace-scoped access, a namespace that refuses pods refuses everything,
         // and on AKS with Azure RBAC every refusal is a slow round trip to Azure (up to a second), so the other kinds
@@ -111,45 +178,8 @@ public sealed class SnapshotService(KubeClientFactory clients, SettingsService s
             blindSpots.Add(new BlindSpot(cluster.Name, $"anything in {Gatherer.NamespaceList(named)}", remembered.Why!.Summary, remembered.Why));
         if (closed.Count > named.Count)
             notes.Add($"Skipped {Gatherer.NamespaceList(closed.Except(named))}: you don't have access to read them.");
-        var deployments = gather.Namespaced<V1DeploymentList, V1Deployment>("deployments", "apis/apps/v1", "deployments", l => l.Items);
-        var statefulSets = gather.Namespaced<V1StatefulSetList, V1StatefulSet>("stateful sets", "apis/apps/v1", "statefulsets", l => l.Items);
-        var daemonSets = gather.Namespaced<V1DaemonSetList, V1DaemonSet>("daemon sets", "apis/apps/v1", "daemonsets", l => l.Items);
-        var replicaSets = gather.Namespaced<V1ReplicaSetList, V1ReplicaSet>("replica sets", "apis/apps/v1", "replicasets", l => l.Items);
-        var jobs = gather.Namespaced<V1JobList, V1Job>("jobs", "apis/batch/v1", "jobs", l => l.Items);
-        var cronJobs = gather.Namespaced<V1CronJobList, V1CronJob>("cron jobs", "apis/batch/v1", "cronjobs", l => l.Items);
-        var autoscalers = gather.Namespaced<V2HorizontalPodAutoscalerList, V2HorizontalPodAutoscaler>("autoscalers", "apis/autoscaling/v2", "horizontalpodautoscalers", l => l.Items);
-        var events = gather.Namespaced<Corev1EventList, Corev1Event>("events", "api/v1", "events", l => l.Items, includeClusterScoped: true);
-        var ingresses = gather.Namespaced<V1IngressList, V1Ingress>("ingresses", "apis/networking.k8s.io/v1", "ingresses", l => l.Items);
-        var services = gather.Namespaced<V1ServiceList, V1Service>("services", "api/v1", "services", l => l.Items);
-        var endpointSlices = gather.Namespaced<V1EndpointSliceList, V1EndpointSlice>("endpoint slices", "apis/discovery.k8s.io/v1", "endpointslices", l => l.Items);
-        var routes = HttpRoutesAsync(clients, client, inScope, gather, blindSpots, cluster, cancellationToken);
-        var helm = HelmRecords.ReadAsync(clients, client, gather.Readable, cluster, blindSpots, explanations, _refusals, cancellationToken);
 
-        await Task.WhenAll(nodes, deployments, statefulSets, daemonSets, replicaSets, jobs, cronJobs, autoscalers, events,
-            ingresses, services, endpointSlices, routes, helm);
-
-        return new ClusterSnapshot(cluster, time.GetUtcNow())
-        {
-            AllNamespaces = allNamespaces,
-            Namespaces = namespaces,
-            Nodes = nodes.Result,
-            Pods = pods,
-            Deployments = deployments.Result,
-            StatefulSets = statefulSets.Result,
-            DaemonSets = daemonSets.Result,
-            ReplicaSets = replicaSets.Result,
-            Jobs = jobs.Result,
-            CronJobs = cronJobs.Result,
-            Autoscalers = autoscalers.Result,
-            Events = events.Result,
-            Ingresses = ingresses.Result,
-            Services = services.Result,
-            EndpointSlices = endpointSlices.Result,
-            HttpRoutes = routes.Result,
-            HelmReleases = helm.Result,
-            BlindSpots = blindSpots.ToList(),
-            Notes = notes.ToList(),
-        };
+        return (allNamespaces, namespaces, gather, pods, nodes);
     }
 
     private BlindSpot BlindSpot(KubernetesCluster cluster, string what, Exception ex)

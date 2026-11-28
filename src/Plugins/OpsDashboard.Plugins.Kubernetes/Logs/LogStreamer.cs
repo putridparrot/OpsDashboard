@@ -86,42 +86,45 @@ public sealed class LogStreamer(KubernetesService kubernetes, KubeClientFactory 
             stream.State = StreamState.Ended;
     }
 
-    /// <summary>What there is to follow: workloads and running pods in the watched namespaces, for suggestions and match counts.</summary>
+    /// <summary>How old a cluster read (e.g. from the Kubernetes page or the background check) may be to reuse for suggestions.</summary>
+    private static readonly TimeSpan TargetsMaxAge = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// What there is to follow: workloads and running pods in the watched namespaces, for suggestions and match counts.
+    /// Uses the same cluster read as the Kubernetes pages (so the same namespace access), and says why when a cluster can't be read.
+    /// </summary>
     public async Task<LogTargets> TargetsAsync(IReadOnlyList<EnvironmentDefinition> environments, CancellationToken cancellationToken)
     {
         var clusters = await kubernetes.ClustersAsync(environments, cancellationToken);
+        foreach (var spot in clusters.BlindSpots)
+            _problems[$"targets|{spot.Source}|{spot.What}"] = spot;
+
         var perCluster = await Task.WhenAll(clusters.Clusters.Select(async cluster =>
         {
-            try
+            var view = await kubernetes.ClusterAsync(cluster, cancellationToken, TargetsMaxAge);
+            if (view.Snapshot is not { } s)
             {
-                var client = await clients.GetAsync(cluster, cancellationToken);
-                var inScope = Scope(cluster);
-                var deployments = client.AppsV1.ListDeploymentForAllNamespacesAsync(cancellationToken: cancellationToken);
-                var statefulSets = client.AppsV1.ListStatefulSetForAllNamespacesAsync(cancellationToken: cancellationToken);
-                var daemonSets = client.AppsV1.ListDaemonSetForAllNamespacesAsync(cancellationToken: cancellationToken);
-                var pods = client.CoreV1.ListPodForAllNamespacesAsync(cancellationToken: cancellationToken);
-                var workloads = (await deployments).Items.Select(d => ("deployment", d.Metadata))
-                    .Concat((await statefulSets).Items.Select(s => ("stateful set", s.Metadata)))
-                    .Concat((await daemonSets).Items.Select(d => ("daemon set", d.Metadata)))
-                    .Where(w => inScope(w.Metadata.NamespaceProperty))
-                    .Select(w => new LogWorkload(w.Item1, w.Metadata.NamespaceProperty, w.Metadata.Name))
-                    .ToList();
-                var running = (await pods).Items
-                    .Where(p => p.Status?.Phase == "Running" && inScope(p.Metadata.NamespaceProperty))
-                    .Select(p => new LogPod(p.Metadata.NamespaceProperty, p.Metadata.Name))
-                    .ToList();
-                return LogTargets.For(cluster.Name, workloads, running);
-            }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
-            {
+                if (view.Error is { } error)
+                    _problems[$"targets|{cluster.Id}"] = new BlindSpot(cluster.Name, "pods", error.Summary, error);
                 return LogTargets.Empty;
             }
+            _problems.TryRemove($"targets|{cluster.Id}", out _);
+            foreach (var spot in s.BlindSpots.Where(b => b.What.Contains("pods", StringComparison.Ordinal) || b.What.StartsWith("anything", StringComparison.Ordinal)))
+                _problems[$"targets|{cluster.Id}|{spot.What}"] = spot;
+
+            var workloads = s.Deployments.Select(d => ("deployment", d.Metadata))
+                .Concat(s.StatefulSets.Select(x => ("stateful set", x.Metadata)))
+                .Concat(s.DaemonSets.Select(d => ("daemon set", d.Metadata)))
+                .Select(w => new LogWorkload(w.Item1, w.Metadata.NamespaceProperty, w.Metadata.Name))
+                .ToList();
+            var running = s.Pods
+                .Where(p => p.Status?.Phase == "Running")
+                .Select(p => new LogPod(p.Metadata.NamespaceProperty, p.Metadata.Name))
+                .ToList();
+            return LogTargets.For(cluster.Name, workloads, running);
         }));
         return LogTargets.Combine(perCluster);
     }
-
-    private Func<string, bool> Scope(KubernetesCluster cluster) =>
-        NamespaceScope.For(WatchedNamespaces.For(settings, cluster));
 
     private async Task DiscoverLoopAsync(IReadOnlyList<EnvironmentDefinition> environments, bool onlyNew, CancellationToken cancellationToken)
     {
@@ -146,22 +149,26 @@ public sealed class LogStreamer(KubernetesService kubernetes, KubeClientFactory 
 
     private async Task DiscoverAsync(KubernetesCluster cluster, int tail, CancellationToken cancellationToken)
     {
-        IList<V1Pod> pods;
+        // Same listing as the Kubernetes pages: across all namespaces if allowed, otherwise one call per watched
+        // namespace (namespace-scoped access), skipping namespaces recently found closed.
+        IReadOnlyList<V1Pod> pods;
         try
         {
-            var client = await clients.GetAsync(cluster, cancellationToken);
-            pods = (await client.CoreV1.ListPodForAllNamespacesAsync(cancellationToken: cancellationToken)).Items;
-            _problems.TryRemove(cluster.Id, out _);
+            var (found, blindSpots) = await kubernetes.PodsAsync(cluster, cancellationToken);
+            pods = found;
+            foreach (var key in _problems.Keys.Where(k => k == cluster.Id || k.StartsWith(cluster.Id + "|", StringComparison.Ordinal)))
+                _problems.TryRemove(key, out _);
+            foreach (var spot in blindSpots)
+                _problems[$"{cluster.Id}|{spot.What}"] = spot;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            var why = KubeErrors.Explain(explanations, ex, "Listing pods", cluster);
+            var why = ex is ExplainedException explained ? explained.Explanation : KubeErrors.Explain(explanations, ex, "Listing pods", cluster);
             _problems[cluster.Id] = new BlindSpot(cluster.Name, "pods", why.Summary, why);
             return;
         }
 
-        var inScope = Scope(cluster);
-        foreach (var pod in pods.Where(p => p.Status?.Phase == "Running" && inScope(p.Metadata.NamespaceProperty) && LogText.PodMatches(p.Metadata.Name, Match)))
+        foreach (var pod in pods.Where(p => p.Status?.Phase == "Running" && LogText.PodMatches(p.Metadata.Name, Match)))
         {
             foreach (var container in pod.Spec?.Containers ?? [])
             {

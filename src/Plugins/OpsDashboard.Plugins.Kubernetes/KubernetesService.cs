@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using k8s.Models;
 using OpsDashboard.Core.Explanations;
 using OpsDashboard.Core.Model;
 using OpsDashboard.Core.Providers;
@@ -76,6 +77,10 @@ public sealed class KubernetesService(
         snapshots.NamespacesAsync(cluster, cancellationToken);
 
     public IReadOnlySet<string> NoAccess(KubernetesCluster cluster) => snapshots.NoAccess(cluster);
+
+    /// <summary>Just the pods in the watched namespaces (falling back to one call per namespace), for live logs.</summary>
+    public Task<(IReadOnlyList<V1Pod> Pods, IReadOnlyList<BlindSpot> BlindSpots)> PodsAsync(KubernetesCluster cluster, CancellationToken cancellationToken) =>
+        snapshots.PodsAsync(cluster, cancellationToken);
 
     // One read per cluster, shared: the page and the background check never read the same cluster twice at once, and
     // each can reuse what the other read moments ago. Reading a cluster takes seconds of API calls, so this matters.
