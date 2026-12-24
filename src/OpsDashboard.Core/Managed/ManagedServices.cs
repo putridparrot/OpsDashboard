@@ -41,10 +41,10 @@ public sealed class ManagedServicesService(
             async (p, cache, env, ct) =>
             {
                 var item = cache with { EnvironmentName = env };
-                var metrics = await SafeMetrics(() => p.MetricsAsync(item, window, ct));
+                var metrics = await SafeMetrics(() => p.MetricsAsync(item, window, ct), ct);
                 return new CacheView(item, metrics, CacheRules.Judge(item, metrics));
             },
-            c => c.Id, cancellationToken);
+            c => c.Id, v => (v.Cache.Name, v.Metrics.Failure), cancellationToken);
 
     public Task<ManagedResult<RealtimeView>> RealtimeAsync(IReadOnlyList<EnvironmentDefinition> environments, TimeSpan window, CancellationToken cancellationToken) =>
         GatherAsync(environments, _realtime, p => p.Provider, p => p.SourceName,
@@ -52,10 +52,10 @@ public sealed class ManagedServicesService(
             async (p, service, env, ct) =>
             {
                 var item = service with { EnvironmentName = env };
-                var metrics = await SafeMetrics(() => p.MetricsAsync(item, window, ct));
+                var metrics = await SafeMetrics(() => p.MetricsAsync(item, window, ct), ct);
                 return new RealtimeView(item, metrics, RealtimeRules.Judge(item, metrics));
             },
-            s => s.Id, cancellationToken);
+            s => s.Id, v => (v.Service.Name, v.Metrics.Failure), cancellationToken);
 
     /// <summary>Negotiate traffic per hub across environments (self-hosted and service-backed SignalR).</summary>
     public async Task<ManagedResult<NegotiateStats>> NegotiateAsync(IReadOnlyList<EnvironmentDefinition> environments, TimeSpan window, CancellationToken cancellationToken)
@@ -97,7 +97,7 @@ public sealed class ManagedServicesService(
         Func<TProvider, IReadOnlyList<CloudScope>, CancellationToken, Task<ProviderResult<IReadOnlyList<TItem>>>> list,
         Func<EnvironmentDefinition, TItem, bool> wanted,
         Func<TProvider, TItem, string, CancellationToken, Task<TView>> view,
-        Func<TItem, string> id, CancellationToken cancellationToken)
+        Func<TItem, string> id, Func<TView, (string Name, Exception? Failure)> metrics, CancellationToken cancellationToken)
     {
         var blindSpots = new List<BlindSpot>();
         var found = new Dictionary<string, (TProvider Provider, TItem Item, string Env)>(StringComparer.OrdinalIgnoreCase);
@@ -124,20 +124,32 @@ public sealed class ManagedServicesService(
             }
         }
 
-        var views = await Task.WhenAll(found.Values.Select(f => view(f.Provider, f.Item, f.Env, cancellationToken)));
+        var items = found.Values.ToList();
+        var views = await Task.WhenAll(items.Select(f => view(f.Provider, f.Item, f.Env, cancellationToken)));
+
+        // One blind spot per environment and reason, not per item. Naming the environment keeps its findings open meanwhile.
+        blindSpots.AddRange(items.Zip(views, (f, v) => (f.Provider, f.Env, Metrics: metrics(v)))
+            .Where(x => x.Metrics.Failure is not null)
+            .Select(x => (Source: sourceName(x.Provider), x.Env, x.Metrics.Name,
+                Why: explanations.Explain(x.Metrics.Failure!, "Reading metrics", providerName(x.Provider), x.Metrics.Name)))
+            .GroupBy(x => (x.Source, x.Env, x.Why.RuleId))
+            .Select(g => new BlindSpot(g.Key.Source, $"{g.Key.Env}: metrics", $"{g.First().Why.Summary} ({Names(g.Select(x => x.Name).ToList())})", g.First().Why)));
         return new ManagedResult<TView>(views, blindSpots, time.GetUtcNow());
     }
 
-    /// <summary>Metrics are best-effort: a cache still shows (with config problems) if they can't be read.</summary>
-    private static async Task<ResourceMetrics> SafeMetrics(Func<Task<ResourceMetrics>> read)
+    private static string Names(IReadOnlyList<string> names) =>
+        string.Join(", ", names.Take(3)) + (names.Count > 3 ? $" and {names.Count - 3} more" : "");
+
+    /// <summary>Metrics are best-effort: a cache still shows (with config problems) if they can't be read, and that's a blind spot.</summary>
+    private static async Task<ResourceMetrics> SafeMetrics(Func<Task<ResourceMetrics>> read, CancellationToken cancellationToken)
     {
         try
         {
             return await read();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested) // a timeout is a cancellation too, but not ours
         {
-            return ResourceMetrics.None;
+            return ResourceMetrics.None with { Failure = ex };
         }
     }
 

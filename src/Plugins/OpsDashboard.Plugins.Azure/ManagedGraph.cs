@@ -184,6 +184,14 @@ internal static class ManagedGraph
         return new MetricWindow(Of(now - window, now.AddSeconds(1)), Of(now - window - window, now - window));
     }
 
+    /// <summary>
+    /// What stopped the metrics being read, from each one's error (null: read). A bad request (400) only means this tier
+    /// doesn't offer that metric, so it counts only when it happened to all of them.
+    /// </summary>
+    public static Exception? Failure(IReadOnlyList<Exception?> errors) =>
+        errors.FirstOrDefault(e => e is not null and not global::Azure.RequestFailedException { Status: 400 })
+        ?? (errors.All(e => e is not null) ? errors.FirstOrDefault() : null);
+
     // ---- Negotiate telemetry -------------------------------------------------------------------------------------------
 
     public static string NegotiateQuery(TimeSpan window) => $$"""

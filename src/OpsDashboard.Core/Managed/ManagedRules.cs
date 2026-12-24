@@ -78,7 +78,8 @@ public static class CacheRules
         var hits = metrics.Get(CacheMetrics.Hits);
         var misses = metrics.Get(CacheMetrics.Misses);
         if (HitRatio(hits.Now, misses.Now) is { } now && HitRatio(hits.Before, misses.Before) is { } before
-            && (hits.Now + misses.Now) >= 1000 && now < 0.8 && before - now >= 0.1)
+            && hits.Now + misses.Now >= 1000 && hits.Before + misses.Before >= 1000 // a quiet hour's ratio says little
+            && now < 0.8 && before - now >= 0.1)
         {
             Add("hit-ratio", Severity.Warning, $"{cache.Name} hit ratio fell to {now:P0}", "Fewer cache hits",
                 $"The hit ratio fell from {before:P0} to {now:P0}: more requests go to the database behind the cache.",

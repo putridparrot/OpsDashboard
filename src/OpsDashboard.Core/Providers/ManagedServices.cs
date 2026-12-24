@@ -13,6 +13,9 @@ public sealed record ResourceMetrics(IReadOnlyDictionary<string, MetricWindow> V
     /// <summary>Counts by category over the current window, e.g. connection closes by reason.</summary>
     public IReadOnlyDictionary<string, double> Breakdown { get; init; } = new Dictionary<string, double>();
 
+    /// <summary>Why some or all of the values couldn't be read; null when they were (a value can still be null: no data).</summary>
+    public Exception? Failure { get; init; }
+
     public MetricWindow Get(string name) => Values.GetValueOrDefault(name) ?? new MetricWindow(null, null);
 }
 

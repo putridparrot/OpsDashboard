@@ -38,11 +38,11 @@ public sealed class AzureMetricsReader(TokenCredential credential, TimeProvider 
                         ManagedGraph.Aggregate.Sum => v.Total,
                         _ => v.Average,
                     }));
-                return (spec.Key, Window: ManagedGraph.Window(points, now, window, spec.Aggregate, spec.Scale));
+                return (spec.Key, Window: ManagedGraph.Window(points, now, window, spec.Aggregate, spec.Scale), Error: (Exception?)null);
             }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                return (spec.Key, Window: new MetricWindow(null, null));
+                return (spec.Key, Window: new MetricWindow(null, null), Error: ex);
             }
         }));
 
@@ -67,7 +67,7 @@ public sealed class AzureMetricsReader(TokenCredential credential, TimeProvider 
                 // The breakdown is extra detail; the main metrics still show.
             }
         }
-        return new ResourceMetrics(values) { Breakdown = split };
+        return new ResourceMetrics(values) { Breakdown = split, Failure = ManagedGraph.Failure(windows.Select(w => w.Error).ToList()) };
     }
 
     internal static string Command(string resourceId, IEnumerable<ManagedGraph.MetricSpec> specs, TimeSpan window) =>

@@ -7,6 +7,7 @@
     var rows = redis
         ? Managed.LatestCaches is { } c ? (c.Items.Select(v => (v.Cache.Id, v.Cache.Name, v.Cache.EnvironmentName, v.Problems)).ToList(), (DateTimeOffset?)c.At) : (null, null)
         : Managed.LatestRealtime is { } r ? (r.Items.Select(v => (v.Service.Id, v.Service.Name, v.Service.EnvironmentName, v.Problems)).ToList(), (DateTimeOffset?)r.At) : (null, null);
+    var gaps = (redis ? Managed.LatestCaches?.BlindSpots : Managed.LatestRealtime?.BlindSpots)?.Count ?? 0;
     var pagePath = redis ? "redis" : "signalr";
 }
 @if (rows.Item1 is not { } items)
@@ -16,11 +17,11 @@
 else
 {
     var unwell = items.Where(i => i.Problems.Any(p => p.Severity >= Severity.Warning)).OrderByDescending(i => i.Problems.Max(p => p.Severity)).ToList();
-    @if (unwell.Count == 0)
+    @if (unwell.Count == 0 && gaps == 0)
     {
         <p class="od-good">All @items.Count @(redis ? "caches" : "SignalR services") look fine.</p>
     }
-    else
+    else if (unwell.Count > 0)
     {
         <ul class="od-list">
             @foreach (var (id, name, env, problems) in unwell.Take(6))
@@ -33,6 +34,10 @@ else
                 </li>
             }
         </ul>
+    }
+    @if (gaps > 0)
+    {
+        <p class="od-small">@(unwell.Count == 0 ? "No problems seen, but some" : "Some") things <a href="blind-spots">couldn't be checked</a>.</p>
     }
     <p class="od-muted od-small">Read @TimeText.Ago(rows.Item2!.Value, Time.GetUtcNow())</p>
 }

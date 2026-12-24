@@ -103,7 +103,8 @@ public class CacheRulesTests
     [InlineData(800, 200, 950, 50, false)] // still 80%
     [InlineData(700, 300, 750, 250, false)] // it was never much better
     [InlineData(70, 30, 900, 100, false)] // too few requests to judge
-    [InlineData(700, 300, 0, 0, false)] // nothing to compare with
+    [InlineData(700, 300, 900, 99, false)] // too few before to compare with
+    [InlineData(700, 300, 0, 0, false)]
     public void Hit_ratio_must_fall_noticeably_with_enough_traffic(double hits, double misses, double hitsBefore, double missesBefore, bool problem)
     {
         var problems = Judge((CacheMetrics.Hits, hits, hitsBefore), (CacheMetrics.Misses, misses, missesBefore));
