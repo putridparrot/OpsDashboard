@@ -1,5 +1,6 @@
 using OpsDashboard.Core.Changes;
 using OpsDashboard.Core.Model;
+using OpsDashboard.Core.Providers;
 
 namespace OpsDashboard.Core.Digest;
 
@@ -19,22 +20,21 @@ public sealed class ChangesDigest(ChangeService changes, TimeProvider time) : ID
     public static DigestSection Section(IReadOnlyList<ChangeEvent> changes)
     {
         static string Plural(int n, string one, string many) => $"{n} {(n == 1 ? one : many)}";
-        var counts = changes.GroupBy(c => c.Kind).OrderBy(g => g.Key).Select(g => g.Key switch
+        var counts = changes.GroupBy(c => c.Kind).OrderBy(g => Rank(g.Key)).Select(g => g.Key switch
         {
-            ChangeKind.Deployment => Plural(g.Count(), "deployment", "deployments"),
-            ChangeKind.Rollout => Plural(g.Count(), "rollout", "rollouts"),
+            ChangeKind.Deployment => Plural(g.Count(), "deployment or rollout", "deployments and rollouts"),
             ChangeKind.Configuration => Plural(g.Count(), "configuration change", "configuration changes"),
-            ChangeKind.Infrastructure => Plural(g.Count(), "resource change", "resource changes"),
-            ChangeKind.ProviderEvent => Plural(g.Count(), "provider event", "provider events"),
+            ChangeKind.Change => Plural(g.Count(), "resource change", "resource changes"),
+            ChangeKind.ProviderHealth => Plural(g.Count(), "provider event", "provider events"),
             _ => Plural(g.Count(), "other change", "other changes"),
         });
 
         // What people most want to see first: releases and settings, then outages; resource changes are often noisy.
         static int Rank(ChangeKind kind) => kind switch
         {
-            ChangeKind.Deployment or ChangeKind.Rollout => 0,
+            ChangeKind.Deployment => 0,
             ChangeKind.Configuration => 1,
-            ChangeKind.ProviderEvent => 2,
+            ChangeKind.ProviderHealth => 2,
             _ => 3,
         };
 
@@ -44,7 +44,7 @@ public sealed class ChangesDigest(ChangeService changes, TimeProvider time) : ID
             NeedsAttention = false,
             Href = "timeline",
             Items = changes.OrderBy(c => Rank(c.Kind)).ThenByDescending(c => c.At).Take(12).Select(c =>
-                new DigestItem(c.Kind == ChangeKind.ProviderEvent ? Severity.Warning : Severity.Info, c.Title)
+                new DigestItem(c.Kind == ChangeKind.ProviderHealth ? Severity.Warning : Severity.Info, c.Title)
                 {
                     Detail = c.Actor,
                     EnvironmentName = c.EnvironmentName,

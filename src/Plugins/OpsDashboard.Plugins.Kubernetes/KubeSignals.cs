@@ -104,7 +104,7 @@ public sealed class KubeSignals(ClusterDirectory directory, KubeClientFactory cl
 
         async Task<IReadOnlyList<QuotaUse>> QuotasAsync()
         {
-            var chosen = settings.Plugin<KubernetesSettings>(KubernetesPlugin.PluginId).Namespaces.GetValueOrDefault(ClusterKeys.Of(cluster));
+            var chosen = WatchedNamespaces.For(settings, cluster);
             var inScope = NamespaceScope.For(chosen);
             try
             {
@@ -116,7 +116,7 @@ public sealed class KubeSignals(ClusterDirectory directory, KubeClientFactory cl
                 catch (Exception ex) when (KubeErrors.IsStatus(ex, 403) && !cancellationToken.IsCancellationRequested)
                 {
                     // Access to some namespaces only: ask for each of those.
-                    IReadOnlyList<string> namespaces = chosen is { Count: > 0 } ? chosen
+                    IReadOnlyList<string> namespaces = chosen is { Count: > 0 } && !chosen.Any(NamespaceScope.IsPattern) ? chosen.ToList()
                         : (await client.CoreV1.ListNamespaceAsync(cancellationToken: cancellationToken)).Items.Select(n => n.Metadata.Name).Where(inScope).ToList();
                     var lists = await Task.WhenAll(namespaces.Select(async ns =>
                     {

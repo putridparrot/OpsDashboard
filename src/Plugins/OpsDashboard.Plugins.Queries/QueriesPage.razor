@@ -138,8 +138,9 @@ else
                                     <option value="@t.Id">@t.Name</option>
                                 }
                             </select>
-                            <FluentButton Appearance="Appearance.Lightweight" Loading="_loadingTargets" OnClick="LoadTargetsAsync">Load</FluentButton>
+                            <FluentButton Appearance="Appearance.Lightweight" Disabled="_loadingTargets" OnClick="LoadTargetsAsync">Load</FluentButton>
                         </label>
+                        <ProgressLine Show="_loadingTargets" />
                     }
                     else
                     {
@@ -202,7 +203,7 @@ else
                 </div>
 
                 <div class="od-actions">
-                    <FluentButton Appearance="Appearance.Accent" Loading="_running" Disabled="string.IsNullOrWhiteSpace(q.Text)" OnClick="RunAsync"
+                    <FluentButton Appearance="Appearance.Accent" Disabled="_running || string.IsNullOrWhiteSpace(q.Text)" OnClick="RunAsync"
                                   Title="Ctrl+Enter">Run</FluentButton>
                     <FluentButton Disabled="!IsDirty || string.IsNullOrWhiteSpace(q.Name)" OnClick="Save"
                                   Title="@(IsDirty && IsSaved ? "Save your changes" : "Save")">Save@(IsDirty && IsSaved ? "*" : "")</FluentButton>
@@ -216,6 +217,7 @@ else
                         @(_explainQuery ? "Hide explanation" : "Explain query")
                     </FluentButton>
                 </div>
+                <ProgressLine Show="_running" />
 
                 @if (_explainQuery && !string.IsNullOrWhiteSpace(q.Text))
                 {
@@ -418,7 +420,9 @@ else
         _loadingTargets = true;
         try
         {
-            _targets = await Queries.ListTargetsAsync(_draft.Provider, _draft.Kind, Settings.Current.Environments, CancellationToken.None);
+            // The query's own environment if it has one, otherwise the ones selected in the header.
+            var environments = _draft.EnvironmentId is { } id ? Settings.Current.Environments.Where(e => e.Id == id).ToList() : Settings.SelectedEnvironments();
+            _targets = await Queries.ListTargetsAsync(_draft.Provider, _draft.Kind, environments, CancellationToken.None);
         }
         catch (Exception)
         {

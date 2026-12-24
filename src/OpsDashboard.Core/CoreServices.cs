@@ -32,6 +32,9 @@ public static class CoreServices
         services.AddSingleton<ResourceInventoryService>();
         services.AddSingleton<MonitorScheduler>();
         services.AddSingleton<ServiceHealthService>();
+        services.AddSingleton<Alerts.AlertService>();
+        services.AddSingleton<Timeline.TimelineService>();
+        services.AddSingleton<BlindSpots.BlindSpotService>();
         services.AddSingleton<QueryService>();
         services.AddSingleton<ServiceMapService>();
         services.AddSingleton<Managed.ManagedServicesService>();
@@ -40,7 +43,6 @@ public static class CoreServices
         services.AddSingleton<Catalog.ServiceCatalogService>();
         services.AddSingleton<Telemetry.TelemetryService>();
         services.AddSingleton<Planning.PlannedWorkService>();
-        services.AddSingleton<Changes.TimelineService>();
         services.AddSingleton<Digest.DigestService>();
         services.AddSingleton<Digest.TeamsWebhook>();
         services.AddSingleton<BlindSpotHistory>();
@@ -62,13 +64,16 @@ public static class CoreServices
         services.AddSingleton<IMonitorTask, SignInCheck>();
         services.AddSingleton<IMonitorTask, ScopeAccessCheck>();
         services.AddSingleton<IMonitorTask, ProviderHealthCheck>();
+        services.AddSingleton<IMonitorTask, Alerts.AlertsCheck>();
+        services.AddSingleton<IChangeFeed, Timeline.AlertChangeFeed>();
+        services.AddSingleton<IChangeFeed, Timeline.ProviderHealthChangeFeed>();
+        services.AddSingleton<IChangeFeed, Timeline.PlannedWorkFeed>();
         services.AddSingleton<IMonitorTask, PinnedQueriesCheck>();
         services.AddSingleton<IMonitorTask, ServicesCheck>();
         services.AddSingleton<IMonitorTask, Managed.ManagedServicesCheck>();
         services.AddSingleton<IMonitorTask, LongBlindSpotCheck>();
         services.AddSingleton<IMonitorTask, HttpHealthCheck>();
         services.AddSingleton<IMonitorTask, Digest.DailyDigestCheck>();
-        services.AddSingleton<Changes.IChangeSource, Changes.ServiceHealthChanges>();
         services.AddSingleton<Digest.IDigestContributor, Digest.ChangesDigest>();
         services.AddSingleton<Signals.ISignalSource, HealthCheckSignals>();
         services.AddSingleton<IResourceLinkProvider, PortalResourceLinks>();

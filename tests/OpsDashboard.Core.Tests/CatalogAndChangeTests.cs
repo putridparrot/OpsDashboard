@@ -56,21 +56,17 @@ public sealed class ServiceCatalogTests : IDisposable
     }
 
     [Fact]
-    public void Hiding_a_service_without_an_entry_adds_one_and_covers_its_aliases()
+    public void Hidden_services_cover_the_other_names_the_catalogue_gives_them()
     {
-        var catalog = Catalog();
+        var settings = new SettingsService(new SettingsStore(_db));
+        var catalog = new ServiceCatalogService(settings);
         catalog.Save(new ServiceInfo { Name = "orders-api", Aliases = ["orders"] });
+        settings.Update(s => s.HiddenServices.AddRange(["dev-laptop", "Orders"]));
 
-        catalog.SetHidden("dev-laptop", true);
-        catalog.SetHidden("orders-api", true);
-        catalog.SetHidden("orders-api", false);
-
-        Assert.Equal(["dev-laptop"], catalog.HiddenNames());
-        Assert.Equal(2, catalog.All().Count);
-
-        catalog.SetHidden("orders", true);
+        Assert.True(catalog.IsHidden("DEV-LAPTOP"));
         Assert.True(catalog.IsHidden("orders-api"));
-        Assert.Contains("orders", catalog.HiddenNames());
+        Assert.False(catalog.IsHidden("billing"));
+        Assert.Single(catalog.All());
     }
 
     [Fact]
@@ -92,7 +88,7 @@ public sealed class ServiceCatalogTests : IDisposable
     [Fact]
     public void Ownership_is_anything_beyond_a_name()
     {
-        Assert.False(new ServiceInfo { Name = "a", Hidden = true }.HasOwnership);
+        Assert.False(new ServiceInfo { Name = "a" }.HasOwnership);
         Assert.True(new ServiceInfo { Name = "a", Runbook = "https://wiki/x" }.HasOwnership);
         Assert.True(new ServiceInfo { Name = "a", Links = [new("Dash", "https://x")] }.HasOwnership);
     }
@@ -106,61 +102,29 @@ public sealed class ServiceCatalogTests : IDisposable
         Assert.Equal(set, new ServiceTarget { AvailabilityPercent = availability, LatencyMs = latency }.IsSet);
 }
 
-public sealed class HiddenServiceTests
-{
-    private static ServiceNode Node(string name, ServiceKind kind = ServiceKind.Service) =>
-        new(name, name, kind, "azure", new TrafficStats(10, 0, 100), new TrafficStats(10, 0, 100));
-
-    private static ServiceEdge Edge(string from, string to) =>
-        new(from, to, "HTTP", "azure", new TrafficStats(10, 0, 100), new TrafficStats(10, 0, 100));
-
-    [Fact]
-    public void Hidden_services_and_their_calls_are_left_off_but_dependencies_never_are()
-    {
-        var map = new ServiceMap(
-            [Node("orders"), Node("dev-laptop"), Node("sql", ServiceKind.Database)],
-            [Edge("orders", "sql"), Edge("dev-laptop", "sql"), Edge("dev-laptop", "orders")],
-            TimeSpan.FromHours(1));
-
-        var visible = map.WithoutHidden(new HashSet<string>(["DEV-LAPTOP", "sql"], StringComparer.OrdinalIgnoreCase));
-
-        Assert.Equal(["orders", "sql"], visible.Nodes.Select(n => n.Name));
-        Assert.Equal("orders", Assert.Single(visible.Edges).From);
-    }
-
-    [Fact]
-    public void Nothing_hidden_returns_the_same_map()
-    {
-        var map = new ServiceMap([Node("orders")], [], TimeSpan.FromHours(1));
-
-        Assert.Same(map, map.WithoutHidden(new HashSet<string>()));
-        Assert.Same(map, map.WithoutHidden(new HashSet<string>(["other"])));
-    }
-}
-
 public sealed class ChangeServiceTests
 {
     private static readonly ExplanationEngine Explanations = new(CommonRules.All);
 
-    private sealed class Source(string name, Func<ChangeQuery, IReadOnlyList<ChangeEvent>> changes) : IChangeSource
+    private sealed class Source(string name, Func<IReadOnlyList<ChangeEvent>> changes) : IChangeFeed
     {
         public string Name => name;
 
-        public Task<ProviderResult<IReadOnlyList<ChangeEvent>>> GetChangesAsync(ChangeQuery query, CancellationToken cancellationToken) =>
-            Task.FromResult(new ProviderResult<IReadOnlyList<ChangeEvent>>(changes(query), []));
+        public Task<ProviderResult<IReadOnlyList<ChangeEvent>>> ListChangesAsync(EnvironmentDefinition environment, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken) =>
+            Task.FromResult(new ProviderResult<IReadOnlyList<ChangeEvent>>(changes(), []));
     }
 
     [Fact]
-    public void Merges_sources_newest_first_within_the_range_and_a_failing_source_is_a_blind_spot()
+    public async Task Merges_sources_newest_first_within_the_range_and_a_failing_source_is_a_blind_spot()
     {
         var service = new ChangeService(
         [
-            new Source("Deployments", _ => [new(T0.AddHours(-1), "orders 1.2", ChangeKind.Deployment, "Deployments"), new(T0.AddDays(-2), "too old", ChangeKind.Deployment, "Deployments")]),
-            new Source("Resources", _ => [new(T0.AddMinutes(-10), "sql firewall changed", ChangeKind.Infrastructure, "Resources")]),
-            new Source("Broken", _ => throw new TimeoutException("slow")),
+            new Source("Deployments", () => [new(T0.AddHours(-1), ChangeKind.Deployment, "orders 1.2", "Deployments"), new(T0.AddDays(-2), ChangeKind.Deployment, "too old", "Deployments")]),
+            new Source("Resources", () => [new(T0.AddMinutes(-10), ChangeKind.Change, "sql firewall changed", "Resources")]),
+            new Source("Broken", () => throw new TimeoutException("slow")),
         ], Explanations);
 
-        var result = service.BeforeAsync(T0, TimeSpan.FromHours(6), [Env("prod")], CancellationToken.None).Result;
+        var result = await service.BeforeAsync(T0, TimeSpan.FromHours(6), [Env("prod")], CancellationToken.None);
 
         Assert.Equal(["sql firewall changed", "orders 1.2"], result.Changes.Select(c => c.Title));
         var gap = Assert.Single(result.BlindSpots);

@@ -1,0 +1,255 @@
+@page "/azure/alerts"
+@using OpsDashboard.Core.Alerts
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject AlertService Alerts
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="Azure alerts" Description="Alerts your Azure Monitor rules raised: what's firing now, and what fired recently." ShowEnvironments="true">
+    <Actions>
+        <PinToOverview Type=".Core.Plugins.CoreCardTypes.AlertsFiring" Title="Alerts still firing" />
+    </Actions>
+    <WhatItShows>
+        <p>Azure Monitor alerts in the selected environments' subscriptions (or just their resource groups): log search,
+            metric, activity log, smart detection such as Failure Anomalies, Prometheus, Service and Resource Health, Site
+            Recovery. Repeat firings of one rule on one resource are grouped, still firing first, then worst.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Read from Azure Resource Graph (the alertsmanagementresources table), which keeps fired alerts for 30 days, with
+            your own sign-in: Reader is enough. Nothing is ever acknowledged or closed. "Still firing" means the condition
+            still holds and nobody has closed the alert; stateless alerts stay fired until someone closes them. The
+            background "Alerts" check raises each rule still firing in the last @((int)AlertRules.MaxFindingAge.TotalDays)
+            days as a finding (Sev0 critical, Sev1 error, Sev2–3 warning, Sev4 info) and clears it when the alert resolves.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in _data.Value?.Commands ?? [])
+        {
+            <CommandBlock Command="@command" />
+        }
+    </SeeItYourself>
+</PageHeader>
+
+<div class="od-toolbar">
+    <FluentSearch @bind-Value="_state.Filter" @bind-Value:after="StateHasChanged" Immediate="true" Placeholder="Filter by alert, resource or rule" Style="min-width: 22rem;" />
+    <FluentCheckbox @bind-Value="_state.FiringOnly" Label="Still firing only" />
+    <label class="od-muted">
+        Fired in the last
+        <select class="od-select" value="@_state.Days" @onchange="DaysChangedAsync">
+            @foreach (var days in DayChoices)
+            {
+                <option value="@days">@(days == 1 ? "day" : $"{days} days")</option>
+            }
+        </select>
+    </label>
+</div>
+
+<RefreshBar Data="_data" PageKey="azure-alerts" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="_data.BlindSpots" />
+
+@if (_data.Value is { } overview)
+{
+    var firing = overview.Groups.Where(g => g.StillFiring).ToList();
+    var shown = overview.Groups.Where(g => (!_state.FiringOnly || g.StillFiring) && Matches(g)).ToList();
+
+    <section class="od-tiles" aria-label="Summary">
+        @Tile("Still firing", firing.Count, firing.Any(g => g.Severity >= Severity.Error) ? "error" : "warning")
+        @Tile("Sev0–1 firing", firing.Count(g => g.Severity >= Severity.Error), "critical")
+        @Tile($"Rules fired ({_state.Days}d)", overview.Groups.Count, "info")
+        @Tile("Firings", overview.Alerts.Count, "info")
+    </section>
+
+    @if (shown.Count == 0)
+    {
+        <p class="od-muted">@(overview.Groups.Count == 0 ? $"No Azure Monitor alerts fired in the last {_state.Days} day(s), and none is still firing." : "Nothing matches.")</p>
+    }
+    else
+    {
+        <table class="od-table">
+            <thead><tr><th></th><th>Alert</th><th>Resource</th><th>Firings</th><th>State</th><th>Environment</th></tr></thead>
+            <tbody>
+                @foreach (var g in shown)
+                {
+                    var a = g.Current;
+                    <tr class="od-clickable" @key="g.Key" @onclick="() => Open(g)">
+                        <td><SeverityBadge Severity="g.Severity" /></td>
+                        <td><button type="button" class="od-link">@a.Name</button> <span class="od-muted od-small">@a.SeverityLabel · @a.MonitorService</span></td>
+                        <td>@a.TargetDisplay <PortalLink Provider="@a.Provider" ResourceId="@a.TargetId" /> <span class="od-muted od-small">@a.TargetType</span></td>
+                        <td class="od-small">@AlertRules.Describe(g)</td>
+                        <td class="@(g.StillFiring ? "od-bad" : "od-muted")">@(g.StillFiring ? "Firing" : "Resolved")@(a.State is { Length: > 0 } state ? $" · {state}" : "")</td>
+                        <td class="od-small">@a.EnvironmentName</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+<Flyout @bind-Open="_detailOpen" Title="@(_detail?.Current.Name ?? "")">
+    @if (_detail is { } g)
+    {
+        var a = g.Current;
+        <dl class="od-facts">
+            <dt>Severity</dt><dd><SeverityBadge Severity="g.Severity" /> @a.SeverityLabel</dd>
+            <dt>State</dt><dd>@(g.StillFiring ? "Still firing" : "Resolved or closed")@(a.State is { Length: > 0 } state ? $" · {state}" : "")</dd>
+            <dt>Firings</dt><dd>@AlertRules.Describe(g)</dd>
+            <dt>Resource</dt><dd>@a.TargetDisplay <PortalLink Provider="@a.Provider" ResourceId="@a.TargetId" /> <span class="od-muted od-small">@a.TargetType</span></dd>
+            <dt>Raised by</dt><dd>@a.MonitorService</dd>
+            @if (a.RuleId.Length > 0)
+            {
+                <dt>Rule</dt><dd>@a.RuleId[(a.RuleId.LastIndexOf('/') + 1)..] <PortalLink Provider="@a.Provider" ResourceId="@a.RuleId" /></dd>
+            }
+            <dt>Environment</dt><dd>@a.EnvironmentName</dd>
+        </dl>
+        @if (a.Description.Length > 0)
+        {
+            <section>
+                <h3>What the rule says</h3>
+                <p class="od-prewrap">@a.Description</p>
+            </section>
+        }
+        @if (a.ConditionSummary.Length > 0)
+        {
+            <section>
+                <h3>What it found</h3>
+                <p>@a.ConditionSummary</p>
+            </section>
+        }
+        <LikelyCause Text="@AlertRules.ErrorText(a)" />
+        <section>
+            <h3>What kind of alert this is</h3>
+            <p>@a.KindExplanation</p>
+            @if (a.Link is { } link)
+            {
+                <p><a href="@link" target="_blank" rel="noopener">Open the alert in the portal</a>@if (a.ResultsLink is { } results)
+                {
+                    <span> · <a href="@results" target="_blank" rel="noopener">See the query's results</a></span>
+                }</p>
+            }
+        </section>
+        @if (a.Query is { } query)
+        {
+            <section>
+                <h3>The rule's query</h3>
+                <CommandBlock Command="@query" />
+            </section>
+        }
+        @if (g.Count > 1)
+        {
+            <section>
+                <h3>Each firing</h3>
+                <table class="od-table">
+                    <thead><tr><th>Started</th><th>Resolved</th><th>State</th></tr></thead>
+                    <tbody>
+                        @foreach (var f in g.Alerts.Take(50))
+                        {
+                            <tr>
+                                <td>@f.Start.ToLocalTime().ToString("g")</td>
+                                <td class="od-muted">@(f.Resolved?.ToLocalTime().ToString("g") ?? (f.StillFiring ? "still firing" : ""))</td>
+                                <td class="od-small">@f.State</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </section>
+        }
+        @if (a.ContextText.Length > 0)
+        {
+            <details class="od-reproduce">
+                <summary>The alert's full context</summary>
+                <pre class="od-json">@a.ContextText</pre>
+            </details>
+        }
+    }
+</Flyout>
+
+@code {
+    [SupplyParameterFromQuery(Name = "q")] public string? Filter { get; set; }
+
+    private static readonly int[] DayChoices = [1, 7, 30];
+
+    private sealed class AlertsState
+    {
+        public int Days { get; set; } = 7;
+        public bool FiringOnly { get; set; }
+        public string? Filter { get; set; }
+    }
+
+    private AlertsState _state = default!;
+    private PageData<AlertOverview> _data = default!;
+    private readonly CancellationTokenSource _leaving = new();
+    private AlertGroup? _detail;
+    private bool _detailOpen;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _state = Cache.State<AlertsState>("azure-alerts");
+        if (Filter is { Length: > 0 } filter)
+            _state.Filter = filter;
+        Settings.Changed += OnSettingsChanged;
+        await LoadAsync();
+    }
+
+    private string CacheKey() =>
+        $"azure-alerts|{_state.Days}|" + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.ScopesFor(ProviderNames.Azure).Select(s => s.Id))}"));
+
+    private async Task LoadAsync()
+    {
+        _data = Cache.Get<AlertOverview>(CacheKey());
+        if (!_data.HasValue && Settings.SelectedEnvironments().Count > 0)
+            await RefreshAsync();
+    }
+
+    private Task RefreshAsync()
+    {
+        var environments = Settings.SelectedEnvironments();
+        var history = TimeSpan.FromDays(_state.Days);
+        return _data.RefreshAsync(
+            async ct =>
+            {
+                var overview = await Alerts.GetAsync(environments, history, ct, ProviderNames.Azure);
+                return new PageLoad<AlertOverview>(overview, overview.BlindSpots);
+            },
+            ex => Explanations.Explain(ex, "Reading Azure alerts", ProviderNames.Azure),
+            Time,
+            _leaving.Token);
+    }
+
+    private async Task DaysChangedAsync(ChangeEventArgs e)
+    {
+        _state.Days = int.TryParse(e.Value?.ToString(), out var days) && DayChoices.Contains(days) ? days : 7;
+        await LoadAsync();
+    }
+
+    private bool Matches(AlertGroup g) =>
+        string.IsNullOrWhiteSpace(_state.Filter)
+        || $"{g.Current.Name} {g.Current.TargetDisplay} {g.Current.TargetType} {g.Current.RuleId} {g.Current.MonitorService}".Contains(_state.Filter.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private void Open(AlertGroup g)
+    {
+        _detail = g;
+        _detailOpen = true;
+    }
+
+    private RenderFragment Tile(string label, int count, string severity) =>
+        @<div class="od-tile od-tile-@severity @(count == 0 ? "zero" : "")">
+            <span class="od-tile-count">@count</span>
+            <span class="od-tile-label">@label</span>
+        </div>;
+
+    private void OnSettingsChanged() => InvokeAsync(async () =>
+    {
+        if (ReferenceEquals(_data, Cache.Get<AlertOverview>(CacheKey())))
+            return;
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

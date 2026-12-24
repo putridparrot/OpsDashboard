@@ -13,6 +13,9 @@
 @inject TimeProvider Time
 
 <PageHeader Title="@($"{Kind} {Name}")" Description="@($"{Ns} · {_data.Value?.Cluster.Cluster.Name}")">
+    <Actions>
+        <PinToOverview Type="@Cards.KubernetesCards.Workload" Key="@Cards.KubernetesCards.WorkloadKey(ClusterKey, Ref)" Title="@Name" />
+    </Actions>
     <WhatItShows>
         <p>The workload's pods with their state, a <code>kubectl describe</code>-style view, events (including ones Kubernetes
             has already forgotten, from the app's archive) and, for a selected pod, the story of what happened to it and its last log lines.</p>
@@ -117,7 +120,7 @@
                     <h3>Last log lines</h3>
                     @if (_logs is null)
                     {
-                        <FluentProgressRing Width="16px" />
+                        <FluentProgress Width="100%" />
                     }
                     else
                     {
@@ -194,19 +197,21 @@
         _pod = null;
         _logs = null;
         if (!_data.HasValue)
-            await RefreshAsync();
+            await ReadAsync(TimeSpan.FromMinutes(2)); // coming from the Kubernetes page: its read is reused
         else if (_data.Value!.Pods.FirstOrDefault() is { } first)
             await SelectPodAsync(PickPod(_data.Value.Pods));
     }
 
-    private Task RefreshAsync() =>
+    private Task RefreshAsync() => ReadAsync(maxAge: null);
+
+    private Task ReadAsync(TimeSpan? maxAge) =>
         _data.RefreshAsync(async ct =>
             {
                 var clusters = await Kube.ClustersAsync(Settings.Current.Environments, ct);
                 var cluster = clusters.Clusters.FirstOrDefault(c => ClusterKeys.Of(c) == ClusterKey)
                     ?? throw new ExplainedException(new Explanation("k8s.cluster-gone", "Cluster not found",
                         "That cluster isn't in any of your environments any more.", ["Check Settings → Environments."]));
-                var view = await Kube.ClusterAsync(cluster, ct);
+                var view = await Kube.ClusterAsync(cluster, ct, maxAge);
                 var pods = view.Snapshot is { } s
                     ? (Kind == "Pod" ? s.Pods.Where(p => p.Metadata.NamespaceProperty == Ns && p.Metadata.Name == Name).ToList() : Workloads.PodsOf(s, Ref))
                     : [];

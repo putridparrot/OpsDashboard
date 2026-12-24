@@ -33,7 +33,7 @@ public sealed class CompositionTests : IDisposable
         Assert.NotNull(services.GetRequiredService<ChangeService>());
         Assert.NotNull(services.GetRequiredService<ServiceCatalogService>());
         Assert.True(services.GetRequiredService<Core.Telemetry.TelemetryService>().HasProviders);
-        Assert.NotNull(services.GetRequiredService<TimelineService>());
+        Assert.NotNull(services.GetRequiredService<Core.Timeline.TimelineService>());
         Assert.NotNull(services.GetRequiredService<Core.Digest.DigestService>());
         Assert.Contains(services.GetServices<IMonitorTask>(), t => t is Core.Digest.DailyDigestCheck);
         Assert.Contains(services.GetServices<IMonitorTask>(), t => t is LongBlindSpotCheck);
@@ -48,12 +48,12 @@ public sealed class CompositionTests : IDisposable
         Assert.IsType<AzureCost>(Assert.Single(services.GetServices<Core.Snapshots.ICostProvider>()));
         Assert.IsType<AzureSearch>(Assert.Single(services.GetServices<Core.Data.ISearchProvider>()));
         Assert.IsType<AzureBlobs>(Assert.Single(services.GetServices<Core.Data.IBlobProvider>()));
-        Assert.IsType<AzureAlerts>(Assert.Single(services.GetServices<Core.Alerts.IAlertProvider>()));
+        Assert.IsType<AzureAlerts>(Assert.Single(services.GetServices<Core.Providers.IAlertProvider>()));
         Assert.Contains(services.GetServices<IErrorKnowledge>(), k => k is AzureHealthKnowledge);
         Assert.Equal(["Azure limits", "Azure Monitor metrics", "Health endpoints"], services.GetRequiredService<Core.Signals.SignalService>().Sources.Select(s => s.Name));
         Assert.Equal(
-            ["Service health", "Azure resource changes", "Azure configuration changes"],
-            services.GetServices<IChangeSource>().Select(s => s.Name));
+            ["Alerts fired", "Provider health", "Planned work", "Azure resource changes", "Azure configuration changes"],
+            services.GetServices<Core.Providers.IChangeFeed>().Select(s => s.Name));
 
         var insights = services.GetRequiredService<ErrorInsightService>();
         Assert.Equal("Azure Cache for Redis", Assert.Single(insights.Diagnose("Timed out to c.redis.cache.windows.net:6380").Dependencies).Service);
@@ -69,11 +69,11 @@ public sealed class CompositionTests : IDisposable
         Assert.Contains("Error knowledge", labels);
         Assert.Contains("Dependency lookup", labels);
         Assert.Contains("Application telemetry", labels);
-        Assert.Contains("Change history", labels);
+        Assert.Contains("Timeline", labels);
         Assert.Contains("Expiry", labels);
         Assert.Contains("Message queues", labels);
         Assert.Contains("Background jobs", labels);
-        Assert.Contains("Monitoring alerts", labels);
+        Assert.Contains("Alerts", labels);
         Assert.Contains("Signals", labels);
         Assert.Contains("Deployment history", labels);
         Assert.Contains("Builds and commits", labels);

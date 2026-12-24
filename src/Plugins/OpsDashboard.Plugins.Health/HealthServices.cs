@@ -1,4 +1,3 @@
-using OpsDashboard.Core.Alerts;
 using OpsDashboard.Core.Expiry;
 using OpsDashboard.Core.Explanations;
 using OpsDashboard.Core.Health;
@@ -134,25 +133,4 @@ public sealed class PipelineService(IEnumerable<IPipelineProvider> providers, Se
 
     public IReadOnlyList<KnownError> StoppedCauses(JobHealth job) =>
         _providers.FirstOrDefault(p => p.Provider == job.Latest.Provider)?.StoppedCauses(job) ?? [];
-}
-
-/// <summary>Alerts the clouds' own monitoring raised, from every provider.</summary>
-public sealed class AlertService(IEnumerable<IAlertProvider> providers, SettingsService settings, ExplanationEngine explanations, TimeProvider time)
-{
-    private readonly IReadOnlyList<IAlertProvider> _providers = providers.ToList();
-
-    public bool HasProviders => _providers.Count > 0;
-
-    public bool Covers(EnvironmentDefinition env) => Coverage.Covers(_providers, p => p.Provider, env);
-
-    public int Days => Math.Clamp(settings.Plugin<HealthSettings>(HealthPlugin.PluginId).AlertDays, 1, 30);
-
-    public async Task<Gathered<CloudAlert>> GetAsync(IReadOnlyList<EnvironmentDefinition> environments, int? days, CancellationToken cancellationToken)
-    {
-        var since = time.GetUtcNow().AddDays(-(days ?? Days));
-        var gathered = await ProviderFanOut.ListAsync(environments, _providers, p => p.Provider, p => p.SourceName, "monitoring alerts",
-            (p, scopes, ct) => p.ListAsync(scopes, since, ct), (a, env) => a with { EnvironmentName = env.Name }, explanations, cancellationToken);
-        // An alert two environments share (overlapping scopes) is listed once.
-        return gathered with { Items = gathered.Items.DistinctBy(a => a.Id, StringComparer.OrdinalIgnoreCase).ToList() };
-    }
 }

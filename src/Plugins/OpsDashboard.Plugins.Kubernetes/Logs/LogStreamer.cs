@@ -100,63 +100,45 @@ public sealed class LogStreamer(KubernetesService kubernetes, KubeClientFactory 
             stream.State = StreamState.Ended;
     }
 
-    /// <summary>What there is to follow: workloads and running pods in the watched namespaces, for suggestions and match counts.</summary>
+    /// <summary>How old a cluster read (e.g. from the Kubernetes page or the background check) may be to reuse for suggestions.</summary>
+    private static readonly TimeSpan TargetsMaxAge = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// What there is to follow: workloads and running pods in the watched namespaces, for suggestions and match counts.
+    /// Uses the same cluster read as the Kubernetes pages (so the same namespace access), and says why when a cluster can't be read.
+    /// </summary>
     public async Task<LogTargets> TargetsAsync(IReadOnlyList<EnvironmentDefinition> environments, CancellationToken cancellationToken)
     {
         var clusters = await kubernetes.ClustersAsync(environments, cancellationToken);
+        foreach (var spot in clusters.BlindSpots)
+            _problems[$"targets|{spot.Source}|{spot.What}"] = spot;
+
         var perCluster = await Task.WhenAll(clusters.Clusters.Select(async cluster =>
         {
-            try
+            var view = await kubernetes.ClusterAsync(cluster, cancellationToken, TargetsMaxAge);
+            if (view.Snapshot is not { } s)
             {
-                if (monitoring.Prefers(cluster))
-                    return await MonitoredTargetsAsync(cluster, cancellationToken);
-                var client = await clients.GetAsync(cluster, cancellationToken);
-                var inScope = Scope(cluster);
-                var deployments = client.AppsV1.ListDeploymentForAllNamespacesAsync(cancellationToken: cancellationToken);
-                var statefulSets = client.AppsV1.ListStatefulSetForAllNamespacesAsync(cancellationToken: cancellationToken);
-                var daemonSets = client.AppsV1.ListDaemonSetForAllNamespacesAsync(cancellationToken: cancellationToken);
-                var pods = client.CoreV1.ListPodForAllNamespacesAsync(cancellationToken: cancellationToken);
-                var workloads = (await deployments).Items.Select(d => ("deployment", d.Metadata))
-                    .Concat((await statefulSets).Items.Select(s => ("stateful set", s.Metadata)))
-                    .Concat((await daemonSets).Items.Select(d => ("daemon set", d.Metadata)))
-                    .Where(w => inScope(w.Metadata.NamespaceProperty))
-                    .Select(w => new LogWorkload(w.Item1, w.Metadata.NamespaceProperty, w.Metadata.Name))
-                    .ToList();
-                var running = (await pods).Items
-                    .Where(p => p.Status?.Phase == "Running" && inScope(p.Metadata.NamespaceProperty))
-                    .Select(p => new LogPod(p.Metadata.NamespaceProperty, p.Metadata.Name))
-                    .ToList();
-                return LogTargets.For(cluster.Name, workloads, running);
+                if (view.Error is { } error)
+                    _problems[$"targets|{cluster.Id}"] = new BlindSpot(cluster.Name, "pods", error.Summary, error);
+                return LogTargets.Empty;
             }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
-            {
-                try
-                {
-                    return monitoring.CanStandIn(cluster) ? await MonitoredTargetsAsync(cluster, cancellationToken) : LogTargets.Empty;
-                }
-                catch (Exception) when (!cancellationToken.IsCancellationRequested)
-                {
-                    return LogTargets.Empty;
-                }
-            }
+            _problems.TryRemove($"targets|{cluster.Id}", out _);
+            foreach (var spot in s.BlindSpots.Where(b => b.What.Contains("pods", StringComparison.Ordinal) || b.What.StartsWith("anything", StringComparison.Ordinal)))
+                _problems[$"targets|{cluster.Id}|{spot.What}"] = spot;
+
+            var workloads = s.Deployments.Select(d => ("deployment", d.Metadata))
+                .Concat(s.StatefulSets.Select(x => ("stateful set", x.Metadata)))
+                .Concat(s.DaemonSets.Select(d => ("daemon set", d.Metadata)))
+                .Select(w => new LogWorkload(w.Item1, w.Metadata.NamespaceProperty, w.Metadata.Name))
+                .ToList();
+            var running = s.Pods
+                .Where(p => p.Status?.Phase == "Running")
+                .Select(p => new LogPod(p.Metadata.NamespaceProperty, p.Metadata.Name))
+                .ToList();
+            return LogTargets.For(cluster.Name, workloads, running);
         }));
         return LogTargets.Combine(perCluster);
     }
-
-    private async Task<LogTargets> MonitoredTargetsAsync(KubernetesCluster cluster, CancellationToken cancellationToken)
-    {
-        var s = await monitoring.SnapshotAsync(cluster, cancellationToken);
-        return LogTargets.For(cluster.Name,
-            [
-                .. s.Deployments.Select(d => new LogWorkload("deployment", d.Metadata.NamespaceProperty, d.Metadata.Name)),
-                .. s.StatefulSets.Select(d => new LogWorkload("stateful set", d.Metadata.NamespaceProperty, d.Metadata.Name)),
-                .. s.DaemonSets.Select(d => new LogWorkload("daemon set", d.Metadata.NamespaceProperty, d.Metadata.Name)),
-            ],
-            s.Pods.Where(p => p.Status.Phase == "Running").Select(p => new LogPod(p.Metadata.NamespaceProperty, p.Metadata.Name)).ToList());
-    }
-
-    private Func<string, bool> Scope(KubernetesCluster cluster) =>
-        NamespaceScope.For(settings.Plugin<KubernetesSettings>(KubernetesPlugin.PluginId).Namespaces.GetValueOrDefault(ClusterKeys.Of(cluster)));
 
     private async Task DiscoverLoopAsync(IReadOnlyList<EnvironmentDefinition> environments, bool onlyNew, CancellationToken cancellationToken)
     {
@@ -167,7 +149,7 @@ public sealed class LogStreamer(KubernetesService kubernetes, KubeClientFactory 
             {
                 var clusters = await kubernetes.ClustersAsync(environments, cancellationToken);
                 await Task.WhenAll(clusters.Clusters.Select(c => DiscoverAsync(c, first ? (onlyNew ? 0 : InitialTail) : JoinTail, onlyNew, cancellationToken)));
-                Searched = clusters.Clusters.Select(c => $"{c.Name} ({NamespaceScope.Describe(settings.Plugin<KubernetesSettings>(KubernetesPlugin.PluginId).Namespaces.GetValueOrDefault(ClusterKeys.Of(c)))})").ToList();
+                Searched = clusters.Clusters.Select(c => $"{c.Name} ({NamespaceScope.Describe(WatchedNamespaces.For(settings, c))})").ToList();
                 LastDiscovery = DateTimeOffset.UtcNow;
                 first = false;
                 await Task.Delay(DiscoveryInterval, cancellationToken);
@@ -189,18 +171,29 @@ public sealed class LogStreamer(KubernetesService kubernetes, KubeClientFactory 
             FollowMonitoring(cluster, null, onlyNew, cancellationToken);
             return;
         }
-        IList<V1Pod> pods;
+        // Same listing as the Kubernetes pages: across all namespaces if allowed, otherwise one call per watched
+        // namespace (namespace-scoped access), skipping namespaces recently found closed.
+        IReadOnlyList<V1Pod> pods;
         try
         {
-            var client = await clients.GetAsync(cluster, cancellationToken);
-            pods = (await client.CoreV1.ListPodForAllNamespacesAsync(cancellationToken: cancellationToken)).Items;
-            _problems.TryRemove(cluster.Id, out _);
+            var (found, blindSpots) = await kubernetes.PodsAsync(cluster, cancellationToken);
+            pods = found;
+            // Every namespace refused you: as good as unreachable.
+            if (found.Count == 0 && (blindSpots.Count > 0 || kubernetes.NoAccess(cluster).Count > 0) && CanSwitch(cluster))
+            {
+                FollowMonitoring(cluster, blindSpots.Select(b => b.Explanation).FirstOrDefault(e => e is not null)
+                    ?? new Explanation("k8s.nothing-readable", "Nothing could be read", "The cluster's API answered, but refused to list pods in the watched namespaces.", []), onlyNew, cancellationToken);
+                return;
+            }
+            foreach (var key in _problems.Keys.Where(k => k == cluster.Id || k.StartsWith(cluster.Id + "|", StringComparison.Ordinal)))
+                _problems.TryRemove(key, out _);
+            foreach (var spot in blindSpots)
+                _problems[$"{cluster.Id}|{spot.What}"] = spot;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            var why = KubeErrors.Explain(explanations, ex, "Listing pods", cluster);
-            // Only if nothing of this cluster is being followed yet: a brief failure isn't a reason to switch.
-            if (monitoring.CanStandIn(cluster) && !_streams.Values.Any(s => ClusterKeys.Of(s.Cluster) == ClusterKeys.Of(cluster)))
+            var why = ex is ExplainedException explained ? explained.Explanation : KubeErrors.Explain(explanations, ex, "Listing pods", cluster);
+            if (CanSwitch(cluster))
             {
                 FollowMonitoring(cluster, why, onlyNew, cancellationToken);
                 return;
@@ -209,8 +202,7 @@ public sealed class LogStreamer(KubernetesService kubernetes, KubeClientFactory 
             return;
         }
 
-        var inScope = Scope(cluster);
-        foreach (var pod in pods.Where(p => p.Status?.Phase == "Running" && inScope(p.Metadata.NamespaceProperty) && LogText.PodMatches(p.Metadata.Name, Match)))
+        foreach (var pod in pods.Where(p => p.Status?.Phase == "Running" && LogText.PodMatches(p.Metadata.Name, Match)))
         {
             foreach (var container in pod.Spec?.Containers ?? [])
             {
@@ -227,6 +219,12 @@ public sealed class LogStreamer(KubernetesService kubernetes, KubeClientFactory 
             }
         }
     }
+
+    /// <summary>Only if nothing of this cluster is being followed yet: a brief failure isn't a reason to switch.</summary>
+    private bool CanSwitch(KubernetesCluster cluster) =>
+        monitoring.CanStandIn(cluster) && !_streams.Values.Any(s => ClusterKeys.Of(s.Cluster) == ClusterKeys.Of(cluster));
+
+    private Func<string, bool> Scope(KubernetesCluster cluster) => NamespaceScope.For(WatchedNamespaces.For(settings, cluster));
 
     private int NextIndex() => Interlocked.Increment(ref _lastIndex);
 

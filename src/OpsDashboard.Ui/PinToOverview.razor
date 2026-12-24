@@ -1,0 +1,28 @@
+@* Pins a card for this page (or one thing on it) to the Overview, or unpins it. *@
+@using OpsDashboard.Core.Plugins
+@inject SettingsService Settings
+
+<FluentButton Appearance="@(Compact ? Appearance.Stealth : Appearance.Outline)" Title="@(Pinned ? "Unpin from the Overview" : "Pin to the Overview")"
+              IconStart="@(Pinned ? new Icons.Filled.Size16.Pin() : new Icons.Regular.Size16.Pin())" OnClick="Toggle">
+    @if (!Compact)
+    {
+        @(Pinned ? "Pinned to Overview" : "Pin to Overview")
+    }
+</FluentButton>
+
+@code {
+    /// <summary>The kind of card (see <see cref="CardKind.Type"/>).</summary>
+    [Parameter, EditorRequired] public string Type { get; set; } = "";
+
+    /// <summary>What it's about (a cluster, a service…); null for the page as a whole.</summary>
+    [Parameter] public string? Key { get; set; }
+
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+
+    /// <summary>Icon only, for rows in a table.</summary>
+    [Parameter] public bool Compact { get; set; }
+
+    private bool Pinned => Board.IsPinned(Settings.Current, Type, Key);
+
+    private void Toggle() => Settings.Update(s => Board.Toggle(s, Type, Key, Title));
+}

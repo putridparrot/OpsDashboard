@@ -9,6 +9,9 @@
 @inject TimeProvider Time
 
 <PageHeader Title="Redis" Description="Your Redis caches: settings, load, memory and problems, who uses them, and a read-only look inside when you connect." ShowEnvironments="true">
+    <Actions>
+        <PinToOverview Type=".ManagedCards.Caches" Title="Redis caches" />
+    </Actions>
     <WhatItShows>
         <p>Every Redis cache the cloud plugins find in the selected environments (e.g. Azure Cache for Redis and Azure Managed
             Redis), plus any Redis you add here (ElastiCache, Memorystore, self-hosted, a container…). For cloud caches: their
@@ -33,6 +36,10 @@
 </PageHeader>
 
 <RefreshBar Data="_data" PageKey="redis" OnRefresh="RefreshAsync" />
+@foreach (var env in Settings.SelectedEnvironments().Where(e => e.CacheNames.Count > 0))
+{
+    <p class="od-muted od-small">@env.Name: only caches named @NamePatterns.Describe(env.CacheNames) (change it in <a href="settings">Settings</a>).</p>
+}
 <BlindSpotList Items="_data.BlindSpots" />
 
 @{
@@ -355,7 +362,7 @@ else if (rows.Count > 0)
     }
 
     private string CacheKey() =>
-        "redis|" + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}"));
+        "redis|" + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}:{string.Join(';', e.CacheNames)}"));
 
     private Task RefreshAsync()
     {

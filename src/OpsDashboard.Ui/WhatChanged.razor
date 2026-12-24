@@ -1,5 +1,6 @@
 @* "What changed?": changes in the hours before a problem started, from every plugin's change sources. Loads on demand. *@
 @using OpsDashboard.Core.Changes
+@using OpsDashboard.Core.Providers
 @inject ChangeService Changes
 @inject SettingsService Settings
 
@@ -29,9 +30,9 @@
                             {
                                 <a href="@change.Href">@change.Title</a>
                             }
-                            else if (change.Url is not null)
+                            else if (change.Link is not null)
                             {
-                                <ExternalLink Url="@change.Url">@change.Title</ExternalLink>
+                                <ExternalLink Url="@change.Link">@change.Title</ExternalLink>
                             }
                             else
                             {
@@ -106,10 +107,9 @@
     public static string KindText(ChangeKind kind) => kind switch
     {
         ChangeKind.Deployment => "deployment",
-        ChangeKind.Rollout => "rollout",
-        ChangeKind.Infrastructure => "resource",
+        ChangeKind.Change => "resource",
         ChangeKind.Configuration => "config",
-        ChangeKind.ProviderEvent => "provider",
+        ChangeKind.ProviderHealth => "provider",
         _ => "change",
     };
 }

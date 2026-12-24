@@ -28,12 +28,6 @@ public sealed class ServiceInfo
     public List<ServiceLink> Links { get; set; } = [];
     public string? Notes { get; set; }
 
-    /// <summary>
-    /// Known noise, e.g. a developer's machine or a test harness reporting to shared telemetry: left off the services
-    /// map, issues, the timeline and alerts unless the user asks to see hidden services.
-    /// </summary>
-    public bool Hidden { get; set; }
-
     /// <summary>Health endpoints the app calls (GET only) to check the service is up, per environment.</summary>
     public List<HealthCheckTarget> HealthChecks { get; set; } = [];
 
@@ -93,11 +87,16 @@ public sealed class ServiceCatalogService
     public ServiceInfo? Find(string? serviceName) =>
         string.IsNullOrWhiteSpace(serviceName) ? null : _settings.Current.Services.FirstOrDefault(s => s.Matches(serviceName));
 
-    /// <summary>Names (and aliases) of services marked hidden: known noise to leave off maps, issues, timelines and alerts.</summary>
-    public HashSet<string> HiddenNames() =>
-        _settings.Current.Services.Where(s => s.Hidden).SelectMany(s => s.Names).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Services hidden as known noise (<see cref="AppSettings.HiddenServices"/>) with the other names the catalogue gives them, to leave off issues, releases and targets.</summary>
+    public HashSet<string> HiddenNames()
+    {
+        var hidden = _settings.Current.HiddenServices.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var service in _settings.Current.Services.Where(s => s.Names.Any(hidden.Contains)).ToList())
+            hidden.UnionWith(service.Names);
+        return hidden;
+    }
 
-    public bool IsHidden(string serviceName) => Find(serviceName)?.Hidden == true;
+    public bool IsHidden(string serviceName) => HiddenNames().Contains(serviceName);
 
     /// <summary>Adds or replaces the entry with the same id.</summary>
     public void Save(ServiceInfo service)
@@ -112,14 +111,6 @@ public sealed class ServiceCatalogService
     }
 
     public void Delete(Guid id) => _settings.Update(s => s.Services.RemoveAll(x => x.Id == id));
-
-    /// <summary>Marks a service hidden or shown, adding a catalogue entry for it if it has none.</summary>
-    public void SetHidden(string serviceName, bool hidden)
-    {
-        var entry = Copy(Find(serviceName)) ?? new ServiceInfo { Name = serviceName };
-        entry.Hidden = hidden;
-        Save(entry);
-    }
 
     /// <summary>An editable copy, so changes only apply on <see cref="Save"/>.</summary>
     public static ServiceInfo? Copy(ServiceInfo? service) => service is null

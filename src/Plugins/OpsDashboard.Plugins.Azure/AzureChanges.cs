@@ -2,55 +2,17 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Azure.Core;
-using OpsDashboard.Core.Changes;
 using OpsDashboard.Core.Model;
 using OpsDashboard.Core.Providers;
 
 namespace OpsDashboard.Plugins.Azure;
-
-/// <summary>Azure's resource change log (Resource Graph <c>resourcechanges</c>): who created, changed or deleted what, and when.</summary>
-public sealed class AzureResourceChanges(ResourceGraphClient graph, AzureScopeDiscovery discovery) : IChangeSource
-{
-    public string Name => AzureChangeGraph.ResourceChangesSource;
-
-    public async Task<ProviderResult<IReadOnlyList<ChangeEvent>>> GetChangesAsync(ChangeQuery query, CancellationToken cancellationToken)
-    {
-        var results = await Task.WhenAll(query.Environments
-            .Where(e => e.ScopesFor(ProviderNames.Azure).Count > 0)
-            .Select(e => ReadAsync(e, query, cancellationToken)));
-        return new ProviderResult<IReadOnlyList<ChangeEvent>>(results.SelectMany(r => r.Value).ToList(), results.SelectMany(r => r.BlindSpots).ToList())
-        {
-            Truncated = results.Any(r => r.Truncated),
-        };
-    }
-
-    private async Task<ProviderResult<IReadOnlyList<ChangeEvent>>> ReadAsync(EnvironmentDefinition env, ChangeQuery query, CancellationToken cancellationToken)
-    {
-        var (reachable, blindSpots) = await AzureAccess.ReachableAsync(discovery, env.ScopesFor(ProviderNames.Azure), Name, cancellationToken);
-        var subscriptions = ResourceGraph.SubscriptionIds(reachable);
-        if (subscriptions.Count == 0)
-            return new ProviderResult<IReadOnlyList<ChangeEvent>>([], blindSpots);
-
-        var (pages, _, truncated) = await graph.QueryAsync(
-            AzureChangeGraph.ResourceChangesQuery(reachable, query.From, query.To), subscriptions, AzureChangeGraph.MaxResourceChanges, cancellationToken);
-        if (truncated)
-            blindSpots.Add(new BlindSpot(Name, $"some of {env.Name}'s changes",
-                $"Only the latest {AzureChangeGraph.MaxResourceChanges} resource changes are shown; pick a shorter time range to see the rest."));
-        if (query.From < DateTimeOffset.UtcNow - AzureChangeGraph.ResourceChangeHistory)
-            blindSpots.Add(new BlindSpot(Name, $"{env.Name}'s changes more than 14 days ago", "Azure keeps resource changes for 14 days."));
-        return new ProviderResult<IReadOnlyList<ChangeEvent>>(pages.SelectMany(p => AzureChangeGraph.ParseResourceChanges(p, env.Name)).ToList(), blindSpots)
-        {
-            Truncated = truncated,
-        };
-    }
-}
 
 /// <summary>
 /// App Configuration settings and feature flags, and Key Vault secrets and certificates, added or changed in the range: a
 /// common cause of incidents that the resource change log doesn't show. Values are never read: settings are listed without
 /// them, feature flags only say on or off, and Key Vault is read from metadata.
 /// </summary>
-public sealed class AzureConfigChanges(ResourceGraphClient graph, AzureScopeDiscovery discovery, TokenCredential credential) : IChangeSource
+public sealed class AzureConfigChanges(ResourceGraphClient graph, AzureScopeDiscovery discovery, TokenCredential credential) : IChangeFeed
 {
     private const int MaxPages = 20;
     private const int Parallel = 4;
@@ -58,18 +20,18 @@ public sealed class AzureConfigChanges(ResourceGraphClient graph, AzureScopeDisc
 
     public string Name => AzureChangeGraph.ConfigChangesSource;
 
-    public async Task<ProviderResult<IReadOnlyList<ChangeEvent>>> GetChangesAsync(ChangeQuery query, CancellationToken cancellationToken)
+    public async Task<ProviderResult<IReadOnlyList<ChangeEvent>>> ListChangesAsync(EnvironmentDefinition environment, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken)
     {
         var changes = new List<ChangeEvent>();
         var blindSpots = new List<BlindSpot>();
         using var gate = new SemaphoreSlim(Parallel);
-        foreach (var env in query.Environments.Where(e => e.ScopesFor(ProviderNames.Azure).Count > 0))
+        if (environment.ScopesFor(ProviderNames.Azure) is { Count: > 0 } scopes)
         {
-            var (reachable, spots) = await AzureAccess.ReachableAsync(discovery, env.ScopesFor(ProviderNames.Azure), Name, cancellationToken);
+            var (reachable, spots) = await AzureAccess.ReachableAsync(discovery, scopes, Name, cancellationToken);
             blindSpots.AddRange(spots);
             var subscriptions = ResourceGraph.SubscriptionIds(reachable);
             if (subscriptions.Count == 0)
-                continue;
+                return new ProviderResult<IReadOnlyList<ChangeEvent>>([], blindSpots);
 
             var (pages, _, _) = await graph.QueryAsync(AzureChangeGraph.ConfigStoresQuery(reachable), subscriptions, 200, cancellationToken);
             var stores = pages.SelectMany(AzureChangeGraph.ParseConfigStores).ToList();
@@ -78,7 +40,7 @@ public sealed class AzureConfigChanges(ResourceGraphClient graph, AzureScopeDisc
                 await gate.WaitAsync(cancellationToken);
                 try
                 {
-                    return (Changes: await ReadStoreAsync(store, env.Name, query, cancellationToken), BlindSpot: (BlindSpot?)null);
+                    return (Changes: await ReadStoreAsync(store, environment.Name, from, to, cancellationToken), BlindSpot: (BlindSpot?)null);
                 }
                 catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
                 {
@@ -101,28 +63,28 @@ public sealed class AzureConfigChanges(ResourceGraphClient graph, AzureScopeDisc
         return new ProviderResult<IReadOnlyList<ChangeEvent>>(changes, blindSpots);
     }
 
-    private async Task<IReadOnlyList<ChangeEvent>> ReadStoreAsync(AzureChangeGraph.ConfigStore store, string environment, ChangeQuery query, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<ChangeEvent>> ReadStoreAsync(AzureChangeGraph.ConfigStore store, string environment, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken)
     {
         if (store.Type == AzureChangeGraph.KeyVaultType)
         {
             var secrets = await ListAsync($"{store.Endpoint}/secrets?api-version=7.4", store.Endpoint, "https://vault.azure.net/.default", null, cancellationToken);
             var certificates = await ListAsync($"{store.Endpoint}/certificates?api-version=7.4", store.Endpoint, "https://vault.azure.net/.default", null, cancellationToken);
-            return secrets.Select(s => AzureChangeGraph.FromVaultItem(s, "secret", store, environment, query.From, query.To))
-                .Concat(certificates.Select(c => AzureChangeGraph.FromVaultItem(c, "certificate", store, environment, query.From, query.To)))
+            return secrets.Select(s => AzureChangeGraph.FromVaultItem(s, "secret", store, environment, from, to))
+                .Concat(certificates.Select(c => AzureChangeGraph.FromVaultItem(c, "certificate", store, environment, from, to)))
                 .OfType<ChangeEvent>()
                 .ToList();
         }
 
         // Revisions come newest first, so stop at the first page that reaches back past the range.
         bool ReachedStart(JsonElement item) =>
-            AzureChangeGraph.FromRevision(item, store, environment) is { } change && change.At < query.From;
+            AzureChangeGraph.FromRevision(item, store, environment) is { } change && change.At < from;
         var settings = await ListAsync(store.Endpoint + AzureChangeGraph.RevisionsPath(false), store.Endpoint, "https://azconfig.io/.default", ReachedStart, cancellationToken);
         var flags = await ListAsync(store.Endpoint + AzureChangeGraph.RevisionsPath(true), store.Endpoint, "https://azconfig.io/.default", ReachedStart, cancellationToken);
         return settings.Where(s => !(s.TryGetProperty("key", out var k) && (k.GetString() ?? "").StartsWith(AzureChangeGraph.FeatureFlagPrefix, StringComparison.OrdinalIgnoreCase)))
             .Concat(flags)
             .Select(r => AzureChangeGraph.FromRevision(r, store, environment))
             .OfType<ChangeEvent>()
-            .Where(c => c.At >= query.From && c.At <= query.To)
+            .Where(c => c.At >= from && c.At <= to)
             .ToList();
     }
 

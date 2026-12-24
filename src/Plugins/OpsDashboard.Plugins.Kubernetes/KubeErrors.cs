@@ -6,6 +6,13 @@ using OpsDashboard.Core.Providers;
 
 namespace OpsDashboard.Plugins.Kubernetes;
 
+/// <summary>An API server refused or failed a request (see <see cref="Clusters.KubeResponse"/>); usually reported, not thrown.</summary>
+public sealed class KubeApiException(int status, string path, string serverMessage)
+    : Exception(serverMessage.Length > 0 ? serverMessage : $"{status} from {path}")
+{
+    public int Status { get; } = status;
+}
+
 /// <summary>Turns Kubernetes API failures into explanations, and the rules that recognise them.</summary>
 public static class KubeErrors
 {
@@ -16,6 +23,7 @@ public static class KubeErrors
 
     public static int? StatusOf(Exception ex) => ex switch
     {
+        KubeApiException api => api.Status,
         HttpOperationException { Response: { } response } => (int)response.StatusCode,
         HttpRequestException { StatusCode: { } code } => (int)code,
         _ => ex.InnerException is { } inner ? StatusOf(inner) : null,
@@ -24,6 +32,8 @@ public static class KubeErrors
     public static ProblemContext Context(Exception ex, string operation, KubernetesCluster cluster)
     {
         var context = ProblemContext.FromException(ex, operation, Provider, cluster.Name);
+        if (ex is KubeApiException api)
+            context = context with { StatusCode = api.Status };
         if (ex is HttpOperationException { Response: { } response })
         {
             context = context with { StatusCode = (int)response.StatusCode, Message = $"{context.Message} {StatusMessage(response.Content)}".Trim() };

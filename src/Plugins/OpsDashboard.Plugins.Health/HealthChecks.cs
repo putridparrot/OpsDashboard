@@ -1,4 +1,3 @@
-using OpsDashboard.Core.Alerts;
 using OpsDashboard.Core.Expiry;
 using OpsDashboard.Core.Messaging;
 using OpsDashboard.Core.Model;
@@ -83,28 +82,5 @@ public sealed class BackgroundJobCheck(PipelineService pipelines) : IMonitorTask
             .OfType<FindingReport>()
             .ToList();
         return new MonitorResult(findings, result.BlindSpots);
-    }
-}
-
-/// <summary>The cloud's own alerts that are still firing.</summary>
-public sealed class AlertCheck(AlertService alerts) : IMonitorTask
-{
-    public string Id => "health.alerts";
-
-    public string Name => "Monitoring alerts";
-
-    public string Description =>
-        "Reads the alerts the cloud's monitoring raised (Azure Monitor) and raises a finding for each rule still firing on a target, at the alert's " +
-        "own severity. Repeat firings of the same rule on the same target are one finding. Alerts are never acknowledged or closed.";
-
-    public TimeSpan Interval => TimeSpan.FromMinutes(15);
-
-    public async Task<MonitorResult> RunAsync(MonitorContext context, CancellationToken cancellationToken)
-    {
-        var environments = context.Environments.Where(alerts.Covers).ToList();
-        if (environments.Count == 0)
-            return new MonitorResult([], []);
-        var result = await alerts.GetAsync(environments, 1, cancellationToken);
-        return new MonitorResult(AlertRules.Group(result.Items).Where(g => g.StillFiring).Select(AlertRules.Finding).ToList(), result.BlindSpots);
     }
 }

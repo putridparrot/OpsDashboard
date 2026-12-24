@@ -24,12 +24,9 @@
         <input type="number" class="od-select" min="2" max="20" @bind="_s.GrowingChecks" />
     </label>
 
-    <h3>Background jobs and alerts</h3>
+    <h3>Background jobs</h3>
     <label>Read job runs from the last this many hours
         <input type="number" class="od-select" min="1" max="336" @bind="_s.JobLookbackHours" />
-    </label>
-    <label>Show alerts from the last this many days
-        <input type="number" class="od-select" min="1" max="30" @bind="_s.AlertDays" />
     </label>
 
     <div class="od-actions">
@@ -76,7 +73,6 @@
             s.BacklogThreshold = Math.Max(1, edited.BacklogThreshold);
             s.GrowingChecks = Math.Clamp(edited.GrowingChecks, 2, 20);
             s.JobLookbackHours = Math.Clamp(edited.JobLookbackHours, 1, 336);
-            s.AlertDays = Math.Clamp(edited.AlertDays, 1, 30);
         });
         Load(Settings.Plugin<HealthSettings>(HealthPlugin.PluginId));
         _saved = true;

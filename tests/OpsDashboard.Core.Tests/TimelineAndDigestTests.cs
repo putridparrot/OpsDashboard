@@ -7,6 +7,7 @@ using OpsDashboard.Core.Monitoring;
 using OpsDashboard.Core.Planning;
 using OpsDashboard.Core.Providers;
 using OpsDashboard.Core.Settings;
+using OpsDashboard.Core.Timeline;
 using static OpsDashboard.Core.Tests.Fixtures;
 
 namespace OpsDashboard.Core.Tests;
@@ -21,8 +22,8 @@ public sealed class BlindSpotHistoryTests
     [Fact]
     public void A_gap_keeps_the_time_it_was_first_seen()
     {
-        var first = BlindSpotRules.Record(null, Run(T0, true, Gap));
-        var later = BlindSpotRules.Record(first, Run(T0.AddHours(3), true, Gap with { Reason = "Reworded." }));
+        var first = LongBlindSpotRules.Record(null, Run(T0, true, Gap));
+        var later = LongBlindSpotRules.Record(first, Run(T0.AddHours(3), true, Gap with { Reason = "Reworded." }));
 
         var gap = Assert.Single(later.Gaps);
         Assert.Equal(T0, gap.FirstSeen);
@@ -33,18 +34,18 @@ public sealed class BlindSpotHistoryTests
     [Fact]
     public void A_gap_that_goes_away_is_dropped()
     {
-        var first = BlindSpotRules.Record(null, Run(T0, true, Gap));
+        var first = LongBlindSpotRules.Record(null, Run(T0, true, Gap));
 
-        Assert.Empty(BlindSpotRules.Record(first, Run(T0.AddHours(1))).Gaps);
+        Assert.Empty(LongBlindSpotRules.Record(first, Run(T0.AddHours(1))).Gaps);
     }
 
     [Fact]
     public void A_failed_run_keeps_the_gaps_and_remembers_since_when_it_fails()
     {
-        var first = BlindSpotRules.Record(null, Run(T0, true, Gap));
-        var failed = BlindSpotRules.Record(first, Run(T0.AddHours(1), false));
-        var stillFailing = BlindSpotRules.Record(failed, Run(T0.AddHours(2), false));
-        var working = BlindSpotRules.Record(stillFailing, Run(T0.AddHours(3)));
+        var first = LongBlindSpotRules.Record(null, Run(T0, true, Gap));
+        var failed = LongBlindSpotRules.Record(first, Run(T0.AddHours(1), false));
+        var stillFailing = LongBlindSpotRules.Record(failed, Run(T0.AddHours(2), false));
+        var working = LongBlindSpotRules.Record(stillFailing, Run(T0.AddHours(3)));
 
         Assert.Single(stillFailing.Gaps);
         Assert.Equal(T0.AddHours(1), stillFailing.FailingSince);
@@ -55,12 +56,12 @@ public sealed class BlindSpotHistoryTests
     [Fact]
     public void Gaps_and_failures_lasting_a_day_become_findings()
     {
-        var gaps = BlindSpotRules.Record(null, Run(T0, true, Gap));
-        var failing = BlindSpotRules.Record(null, Run(T0, false)) with { CheckId = "other", Name = "Other check" };
+        var gaps = LongBlindSpotRules.Record(null, Run(T0, true, Gap));
+        var failing = LongBlindSpotRules.Record(null, Run(T0, false)) with { CheckId = "other", Name = "Other check" };
 
-        Assert.Empty(BlindSpotRules.LongLasting([gaps, failing], T0.AddHours(23), "core.blind-spots"));
+        Assert.Empty(LongBlindSpotRules.LongLasting([gaps, failing], T0.AddHours(23), "core.blind-spots"));
 
-        var findings = BlindSpotRules.LongLasting([gaps, failing], T0.AddDays(3), "core.blind-spots");
+        var findings = LongBlindSpotRules.LongLasting([gaps, failing], T0.AddDays(3), "core.blind-spots");
         Assert.Contains(findings, f => f.Severity == Severity.Warning && f.Title.Contains("prod's issues") && f.Title.Contains("3 days"));
         Assert.Contains(findings, f => f.Severity == Severity.Error && f.Title.Contains("Other check") && f.Detail.Contains("boom"));
     }
@@ -68,136 +69,29 @@ public sealed class BlindSpotHistoryTests
     [Fact]
     public void The_blind_spot_check_ignores_its_own_gaps()
     {
-        var own = BlindSpotRules.Record(null, Run(T0, true, Gap)) with { CheckId = "core.blind-spots" };
+        var own = LongBlindSpotRules.Record(null, Run(T0, true, Gap)) with { CheckId = "core.blind-spots" };
 
-        Assert.Empty(BlindSpotRules.LongLasting([own], T0.AddDays(3), "core.blind-spots"));
+        Assert.Empty(LongBlindSpotRules.LongLasting([own], T0.AddDays(3), "core.blind-spots"));
     }
 }
 
-public sealed class TimelineRulesTests
+public sealed class PlannedWorkFeedTests
 {
-    private static TimelineEntry Change(int minutes, string title, string? actor = null) =>
-        new(T0.AddMinutes(minutes), TimelineKind.Change, "Azure resource changes", title) { Actor = actor, ChangeKind = ChangeKind.Infrastructure };
-
-    private static TimelineEntry Problem(int minutes, string title, Severity severity = Severity.Error) =>
-        new(T0.AddMinutes(minutes), TimelineKind.Finding, "Findings", title) { Severity = severity };
-
     [Fact]
-    public void Filter_needs_every_word_and_none_of_the_excluded()
+    public async Task Planned_work_shows_its_start_and_end_in_the_environments_it_covers()
     {
-        var entries = new[] { Change(0, "orders api updated"), Change(1, "orders nightly job updated"), Change(2, "payments updated") };
+        using var db = Storage.LocalDatabase.InMemory();
+        var service = new PlannedWorkService(new Storage.DocumentStore(db), new ManualTime(T0));
+        service.Save(new PlannedWork { Title = "Release", Start = T0, End = T0.AddHours(1), Environments = ["prod"] });
+        var feed = new PlannedWorkFeed(service);
 
-        var shown = TimelineRules.Filter(entries, "orders -nightly").ToList();
+        var prod = (await feed.ListChangesAsync(Env("prod"), T0.AddHours(-1), T0.AddHours(2), CancellationToken.None)).Value;
+        var started = (await feed.ListChangesAsync(Env("prod"), T0.AddHours(-1), T0.AddMinutes(5), CancellationToken.None)).Value;
 
-        Assert.Equal("orders api updated", Assert.Single(shown).Title);
-        Assert.Equal(3, TimelineRules.Filter(entries, "  ").Count());
-    }
-
-    [Fact]
-    public void First_trouble_is_the_earliest_warning_or_worse_finding()
-    {
-        var entries = new[] { Problem(5, "info", Severity.Info), Problem(10, "first"), Problem(20, "second") };
-
-        Assert.Equal("first", TimelineRules.FirstTrouble(entries)!.Title);
-    }
-
-    [Fact]
-    public void Suspects_are_changes_in_the_two_hours_before_closest_first()
-    {
-        var entries = new[] { Change(-200, "too early"), Change(-90, "earlier"), Change(-5, "just before"), Problem(0, "outage"), Change(10, "after") };
-
-        var suspects = TimelineRules.Suspects(entries);
-
-        Assert.Equal(["just before", "earlier"], suspects.Select(s => s.Title));
-    }
-
-    [Fact]
-    public void Hidden_services_are_matched_as_whole_words()
-    {
-        var hidden = new HashSet<string>(["dev-box"], StringComparer.OrdinalIgnoreCase);
-
-        Assert.True(TimelineRules.MentionsHidden(Change(0, "dev-box rolled out"), hidden));
-        Assert.False(TimelineRules.MentionsHidden(Change(0, "my-dev-box-2 rolled out"), hidden));
-    }
-
-    [Fact]
-    public void Markdown_has_the_first_trouble_likely_causes_and_events()
-    {
-        var entries = new[] { Change(-5, "orders updated", "alice@example.com"), Problem(0, "Orders failing") };
-
-        var md = TimelineRules.ToMarkdown(entries, T0.AddHours(-1), T0.AddHours(1), "prod", TimeZoneInfo.Utc);
-
-        Assert.Contains("### Timeline (prod)", md);
-        Assert.Contains("**First sign of trouble:** 09:00 Orders failing", md);
-        Assert.Contains("5 min before: orders updated (Azure resource changes, alice@example.com)", md);
-        Assert.Contains("- **08:55** orders updated", md);
-        Assert.Contains("🔴 Orders failing", md);
-    }
-
-    [Fact]
-    public void Markdown_says_when_nothing_happened()
-    {
-        Assert.Contains("Nothing recorded in this range.", TimelineRules.ToMarkdown([], T0, T0.AddHours(1), null, TimeZoneInfo.Utc));
-    }
-
-    [Fact]
-    public void Planned_work_shows_its_start_and_end()
-    {
-        var work = new PlannedWork { Title = "Release", Start = T0, End = T0.AddHours(1), Environments = ["prod"] };
-
-        var entries = TimelineRules.FromPlannedWork(work).ToList();
-
-        Assert.Equal(["Planned work started: Release", "Planned work ended: Release"], entries.Select(e => e.Title));
-        Assert.All(entries, e => Assert.Equal(TimelineKind.PlannedWork, e.Kind));
-    }
-
-    [Fact]
-    public void A_finding_links_to_itself()
-    {
-        var finding = FindingReconciler.Reconcile("c", [], [new FindingReport("k 1", Severity.Error, "t", "d")], T0).Single();
-
-        Assert.Equal("findings?key=c%2Fk%201", TimelineRules.FromFinding(finding).Href);
-    }
-}
-
-public sealed class ServiceHealthChangesTests
-{
-    private static HealthEvent Event(HealthEventKind kind, bool active, DateTimeOffset? start, DateTimeOffset? end) =>
-        new("Azure", "id", kind, "Storage problems", active, "Azure Service Health") { Start = start, End = end, Services = ["Storage"], Regions = ["UK South"] };
-
-    [Fact]
-    public void Outages_starting_and_ending_in_the_range_are_changes()
-    {
-        var changes = ServiceHealthChanges.ToChanges(
-            [Event(HealthEventKind.ServiceIssue, false, T0.AddHours(-2), T0.AddHours(-1))], [], T0.AddHours(-3), T0, "prod", "Azure");
-
-        Assert.Equal(["Azure outage began: Storage problems", "Azure outage ended: Storage problems"], changes.Select(c => c.Title));
-        Assert.All(changes, c => Assert.Equal(ChangeKind.ProviderEvent, c.Kind));
-        Assert.Contains("UK South", changes[0].Detail);
-    }
-
-    [Fact]
-    public void An_active_event_has_no_end_and_advisories_are_left_out()
-    {
-        var changes = ServiceHealthChanges.ToChanges(
-            [
-                Event(HealthEventKind.PlannedMaintenance, true, T0.AddHours(-1), T0.AddHours(1)),
-                Event(HealthEventKind.HealthAdvisory, false, T0.AddHours(-1), T0),
-            ], [], T0.AddHours(-3), T0.AddHours(2), "prod", "Azure");
-
-        Assert.Equal("Azure maintenance began: Storage problems", Assert.Single(changes).Title);
-    }
-
-    [Fact]
-    public void Resources_becoming_unavailable_in_the_range_are_changes()
-    {
-        var resource = new ResourceHealthStatus("Azure", "/subscriptions/1/resourceGroups/rg/providers/x/y/orders-db", "Unavailable", "Resource Health") { Since = T0.AddMinutes(-30) };
-        var old = resource with { ResourceId = "/x/old", Since = T0.AddDays(-2) };
-
-        var change = Assert.Single(ServiceHealthChanges.ToChanges([], [resource, old], T0.AddHours(-1), T0, "prod", "Azure"));
-
-        Assert.Equal("orders-db became unavailable", change.Title);
-        Assert.Equal("prod", change.EnvironmentName);
+        Assert.Equal(["Planned work started: Release", "Planned work ended: Release"], prod.Select(e => e.Title));
+        Assert.All(prod, e => Assert.True(e.IsChange));
+        Assert.Single(started);
+        Assert.Empty((await feed.ListChangesAsync(Env("test"), T0.AddHours(-1), T0.AddHours(2), CancellationToken.None)).Value);
     }
 }
 
@@ -277,14 +171,14 @@ public sealed class DigestTests
     {
         var changes = new[]
         {
-            new ChangeEvent(T0.AddHours(-1), "vm updated", ChangeKind.Infrastructure, "s"),
-            new ChangeEvent(T0.AddHours(-3), "orders rolled out", ChangeKind.Rollout, "s"),
-            new ChangeEvent(T0.AddHours(-2), "Feature flag x turned on", ChangeKind.Configuration, "s"),
+            new ChangeEvent(T0.AddHours(-1), ChangeKind.Change, "vm updated", "s"),
+            new ChangeEvent(T0.AddHours(-3), ChangeKind.Deployment, "orders rolled out", "s"),
+            new ChangeEvent(T0.AddHours(-2), ChangeKind.Configuration, "Feature flag x turned on", "s"),
         };
 
         var section = ChangesDigest.Section(changes);
 
-        Assert.Equal("1 rollout, 1 resource change, 1 configuration change", section.Summary);
+        Assert.Equal("1 deployment or rollout, 1 configuration change, 1 resource change", section.Summary);
         Assert.Equal(["orders rolled out", "Feature flag x turned on", "vm updated"], section.Items.Select(i => i.Title));
     }
 }

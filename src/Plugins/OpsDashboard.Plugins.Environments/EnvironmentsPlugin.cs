@@ -1,5 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
-using OpsDashboard.Core.Changes;
+using OpsDashboard.Core.Providers;
 using OpsDashboard.Core.Digest;
 using OpsDashboard.Core.Monitoring;
 using OpsDashboard.Core.Plugins;
@@ -30,7 +30,7 @@ public sealed class EnvironmentsPlugin : IOpsPlugin
         services.AddSingleton<SnapshotService>();
         services.AddSingleton<IMonitorTask, SnapshotCheck>();
         services.AddSingleton<IMonitorTask, CostCheck>();
-        services.AddSingleton<IChangeSource, SnapshotChanges>();
+        services.AddSingleton<IChangeFeed, SnapshotChanges>();
         services.AddSingleton<IDigestContributor, SnapshotDigest>();
     }
 }

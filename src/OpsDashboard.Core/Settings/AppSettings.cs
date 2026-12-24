@@ -27,7 +27,7 @@ public sealed class AppSettings
     /// <summary>The query library.</summary>
     public List<Queries.SavedQuery> Queries { get; set; } = [];
 
-    /// <summary>The service catalogue: owners, links, health checks, targets and hidden services.</summary>
+    /// <summary>The service catalogue: owners, links, health checks and targets.</summary>
     public List<Catalog.ServiceInfo> Services { get; set; } = [];
 
     /// <summary>How findings clear themselves.</summary>
@@ -35,6 +35,12 @@ public sealed class AppSettings
 
     /// <summary>The daily digest. The Teams webhook address is not here: it's kept on this machine only.</summary>
     public DigestSettings Digest { get; set; } = new();
+
+    /// <summary>Service names hidden from the services map, issues, releases and their checks as known noise (test harnesses, local runs…).</summary>
+    public List<string> HiddenServices { get; set; } = [];
+
+    /// <summary>The Overview's cards, in order; null until first changed, meaning <see cref="Plugins.Board.Defaults"/>.</summary>
+    public List<Plugins.PinnedCard>? OverviewCards { get; set; }
 
     /// <summary>Each plugin's own settings, by plugin id. Read and write them through <see cref="SettingsService"/>.</summary>
     public Dictionary<string, JsonElement> Plugins { get; set; } = [];

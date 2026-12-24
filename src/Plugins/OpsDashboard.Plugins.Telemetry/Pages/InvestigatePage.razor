@@ -137,7 +137,7 @@ else if (Environment is { } env && !Telemetry.Covers(env))
                             <span class="od-muted od-small">@c.At.ToLocalTime().ToString("g")</span> @c.Title
                             @if (c.Actor is { Length: > 0 } actor) { <span class="od-muted od-small">by @actor</span> }
                             <span class="od-tag">@c.Source</span>
-                            @if (c.Url is { Length: > 0 } url) { <ExternalLink Url="@url">open</ExternalLink> }
+                            @if (c.Link is { Length: > 0 } url) { <ExternalLink Url="@url">open</ExternalLink> }
                         </li>
                     }
                 </ul>

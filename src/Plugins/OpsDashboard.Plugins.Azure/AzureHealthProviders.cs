@@ -1,5 +1,4 @@
 using System.Text.Json;
-using OpsDashboard.Core.Alerts;
 using OpsDashboard.Core.Expiry;
 using OpsDashboard.Core.Explanations;
 using OpsDashboard.Core.Messaging;
@@ -226,31 +225,4 @@ public sealed class AzurePipelines(ResourceGraphClient graph, AzureScopeDiscover
     }
 
     public IReadOnlyList<KnownError> StoppedCauses(JobHealth job) => AzureHealthGraph.StoppedCauses(job);
-}
-
-/// <summary>Azure Monitor alerts (log search, metric, activity log, smart detector...) from Resource Graph. Never acknowledged or closed.</summary>
-public sealed class AzureAlerts(ResourceGraphClient graph, AzureScopeDiscovery discovery) : IAlertProvider
-{
-    private const int MaxAlerts = 2000;
-
-    public string Provider => ProviderNames.Azure;
-
-    public string SourceName => "Azure Monitor alerts";
-
-    public async Task<ProviderResult<IReadOnlyList<CloudAlert>>> ListAsync(IReadOnlyList<CloudScope> scopes, DateTimeOffset since, CancellationToken cancellationToken)
-    {
-        var (reachable, blindSpots) = await AzureAccess.ReachableAsync(discovery, scopes, SourceName, cancellationToken);
-        var subscriptions = ResourceGraph.SubscriptionIds(reachable);
-        if (subscriptions.Count == 0)
-            return new ProviderResult<IReadOnlyList<CloudAlert>>([], blindSpots);
-        var kql = AzureHealthGraph.AlertsQuery(reachable, since);
-        var (pages, _, truncated) = await graph.QueryAsync(kql, subscriptions, MaxAlerts, cancellationToken);
-        if (truncated)
-            blindSpots.Add(new BlindSpot(SourceName, "older alerts", $"Only the latest {MaxAlerts} alerts are read; pick fewer days to see the rest."));
-        return new ProviderResult<IReadOnlyList<CloudAlert>>(pages.SelectMany(p => AzureHealthGraph.ParseAlerts(p, "")).ToList(), blindSpots)
-        {
-            Truncated = truncated,
-            Commands = [$"az graph query -q \"{kql.Replace("\n", " ").Replace("\"", "\\\"")}\" --subscriptions {string.Join(' ', subscriptions)} --first 100"],
-        };
-    }
 }

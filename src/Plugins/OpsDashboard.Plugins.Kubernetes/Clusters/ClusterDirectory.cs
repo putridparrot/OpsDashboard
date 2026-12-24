@@ -23,8 +23,11 @@ public sealed class ClusterDirectory(IEnumerable<IKubernetesClusterProvider> pro
                 return cached.List;
         }
 
+        // With clusters picked by name, only the providers holding a pick are asked: an environment's subscription
+        // (there for its other resources) doesn't add every cluster in it.
         var calls = environments
             .SelectMany(env => env.Providers.Select(p => (Env: env, ProviderName: p)))
+            .Where(x => !x.Env.PicksClusters || x.Env.ScopesFor(x.ProviderName).Any(s => ScopeKinds.IsPickedCluster(s.Kind)))
             .Select(async x =>
             {
                 var provider = _providers.FirstOrDefault(p => string.Equals(p.Provider, x.ProviderName, StringComparison.OrdinalIgnoreCase));

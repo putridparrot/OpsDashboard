@@ -54,6 +54,17 @@ public sealed record ResourceQuery(string? Text = null, string? Type = null, int
     public bool IncludeDetails { get; init; }
 }
 
+/// <summary>
+/// Optional, alongside <see cref="IScopeDiscovery"/>: finds scopes by name everywhere the sign-in can see, so you can
+/// add a cluster or group without knowing which subscription or account it's in.
+/// </summary>
+public interface IScopeSearch
+{
+    /// <param name="text">Part of the name; empty finds everything of that kind.</param>
+    /// <param name="kind">Only this kind of scope (e.g. <see cref="ScopeKinds.Telemetry"/>); null for all it can search.</param>
+    Task<IReadOnlyList<CloudScope>> SearchScopesAsync(string text, string? kind, CancellationToken cancellationToken);
+}
+
 public interface IResourceInventoryProvider
 {
     string Provider { get; }

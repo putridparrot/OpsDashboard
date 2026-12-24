@@ -148,7 +148,7 @@ public sealed class HttpHealthCheckService(ServiceCatalogService catalog, Docume
     /// <summary>The catalogue's health endpoints (hidden services left out), in these environments, or all.</summary>
     public IReadOnlyList<(string Service, HealthCheckTarget Target)> Targets(IReadOnlyCollection<string>? environmentNames) =>
         catalog.All()
-            .Where(s => !s.Hidden)
+            .Where(s => !catalog.IsHidden(s.Name))
             .SelectMany(s => s.HealthChecks.Select(h => (Service: s.Name, Target: h)))
             .Where(x => Uri.TryCreate(x.Target.Url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp))
             .Where(x => environmentNames is null || environmentNames.Contains(x.Target.EnvironmentName, StringComparer.OrdinalIgnoreCase))

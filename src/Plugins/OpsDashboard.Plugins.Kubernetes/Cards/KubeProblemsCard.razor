@@ -1,0 +1,46 @@
+@* Problems in every cluster (no key) or one cluster (its key), from the latest reads. *@
+@inject KubernetesService Kube
+@inject TimeProvider Time
+
+@{
+    var views = Kube.LatestViews().Where(v => Key is null || v.View.Key == Key).ToList();
+}
+@if (views.Count == 0)
+{
+    <p class="od-muted">Not read yet: it fills in after the Kubernetes check or the <a href="kubernetes">Kubernetes</a> page reads @(Key is null ? "your clusters" : "this cluster").</p>
+}
+else
+{
+    var unreadable = views.Where(v => v.View.Error is not null).ToList();
+    var problems = views.SelectMany(v => v.View.Problems.Select(p => (v.View, Problem: p))).OrderByDescending(x => x.Problem.Severity).ToList();
+    @foreach (var (view, _) in unreadable)
+    {
+        <p class="od-bad">Can't read @view.Cluster.Name: @view.Error!.Summary</p>
+    }
+    @if (problems.Count == 0 && unreadable.Count == 0)
+    {
+        <p class="od-good">No problems in @(views.Count == 1 ? views[0].View.Cluster.Name : $"{views.Count} clusters").</p>
+    }
+    else if (problems.Count > 0)
+    {
+        <ul class="od-list">
+            @foreach (var (view, p) in problems.Take(6))
+            {
+                <li>
+                    <SeverityBadge Severity="p.Severity" />
+                    <a href="@(p.Workload is { } w ? KubeLinks.Workload(view.Key, w) : "kubernetes")">@p.Title</a>
+                    <span class="od-muted od-small">@(Key is null ? view.Cluster.Name : "")@(p.Namespace is { } ns ? $" · {ns}" : "")</span>
+                </li>
+            }
+        </ul>
+        @if (problems.Count > 6)
+        {
+            <a class="od-small" href="kubernetes">All @problems.Count problems</a>
+        }
+    }
+    <p class="od-muted od-small">Read @TimeText.Ago(views.Min(v => v.At), Time.GetUtcNow())</p>
+}
+
+@code {
+    [Parameter] public string? Key { get; set; }
+}

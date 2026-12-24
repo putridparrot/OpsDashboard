@@ -52,6 +52,14 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-topbar-findings.clear { color: var(--od-muted); }
 .od-topbar-lookup { margin: 0; }
 .od-nav { flex: 0 0 auto; display: flex; flex-direction: column; border-right: 1px solid var(--od-border); background: var(--od-bg); overflow-y: auto; padding-top: 8px; }
+/* Roomier items, as Fluent v5's nav draws them: 40px rows, 10px in from the left, 16px between icon and label. */
+.od-nav .fluent-nav-menu { padding: 0 4px 0 10px; }
+.od-nav .fluent-nav-menu .fluent-nav-item { margin: 2px 0; }
+.od-nav .fluent-nav-menu .fluent-nav-item .positioning-region { min-height: 40px; padding: 0 8px 0 10px; }
+.od-nav .fluent-nav-menu .fluent-nav-item .content-region { margin-inline-start: 0; }
+.od-nav .fluent-nav-menu .fluent-nav-item .fluent-nav-text { margin-inline-start: 16px; }
+.od-nav .fluent-nav-menu .fluent-nav-item .active .fluent-nav-text { font-weight: 600; }
+.od-nav .fluent-nav-menu .fluent-nav-item .active .positioning-region::before { left: 0; top: 10px; margin: 0; width: 4px; height: 20px; border-radius: 2px; }
 .od-brand { font-weight: 600; font-size: 16px; color: inherit; text-decoration: none; }
 .od-main { flex: 1 1 auto; overflow-y: auto; padding: 20px 28px 48px; min-width: 0; }
 .od-main section { margin-top: 24px; }
@@ -94,10 +102,13 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 16px 0 8px; }
 .od-refresh { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 8px 0; }
 .od-refresh-status { display: inline-flex; gap: 6px; align-items: center; min-width: 10rem; }
-.od-select { font: inherit; color: inherit; background: var(--od-bg); border: 1px solid var(--od-border); border-radius: 4px; padding: 4px 6px; }
+.od-progress-slot { height: 4px; margin: -4px 0 8px; }
+.od-select, .od-input { font: inherit; color: inherit; background: var(--od-bg); border: 1px solid var(--od-border); border-radius: 4px; padding: 4px 6px; }
+.od-scope-filter { width: 11rem; }
 
 .od-chip { font: inherit; color: inherit; background: transparent; border: 1px solid var(--od-border); border-radius: 14px; padding: 3px 12px; cursor: pointer; }
 .od-chip.on { background: var(--od-accent); border-color: var(--od-accent); color: #fff; }
+.od-chip-remove { font: inherit; color: inherit; background: none; border: none; padding: 0 0 0 4px; cursor: pointer; }
 .od-env-picker { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 .od-command { display: flex; gap: 8px; align-items: center; background: var(--od-code-bg); border-radius: 4px; padding: 4px 4px 4px 10px; margin: 4px 0; }
@@ -154,6 +165,8 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-card { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 14px; border: 1px solid var(--od-border); border-radius: 6px; margin-bottom: 8px; }
 .od-env { flex-direction: column; align-items: stretch; }
 .od-env-head, .od-add-scope { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.od-picker { border: 1px solid var(--od-border); border-radius: 6px; padding: 8px 12px; margin: 4px 0 8px; }
+.od-picker-list { display: flex; flex-direction: column; gap: 4px; max-height: 22rem; overflow-y: auto; margin-top: 8px; }
 .od-scopes { list-style: none; padding: 0; margin: 0; }
 .od-scopes li { display: flex; gap: 8px; align-items: center; }
 .od-savebar { position: sticky; bottom: -48px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 0; background: var(--od-bg); border-top: 1px solid var(--od-border); margin-top: 16px; }
@@ -166,6 +179,11 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-tabs a { text-decoration: none; }
 .od-warn { color: var(--od-warning); font-weight: 600; }
 .od-row-bad td { background: color-mix(in srgb, var(--od-bad) 8%, transparent); }
+.od-row-suspect td { background: color-mix(in srgb, var(--od-warning) 10%, transparent); }
+.od-trouble { border-left: 4px solid var(--od-bad); padding: 8px 14px; margin: 8px 0 16px; }
+.od-trouble h2 { margin-top: 0; }
+.od-timeline td:first-child { width: 4rem; white-space: nowrap; }
+.od-timeline td:nth-child(2) { width: 6rem; }
 .od-row-selected td { background: color-mix(in srgb, var(--od-accent) 10%, transparent); }
 .od-clickable { cursor: pointer; }
 .od-link { font: inherit; color: var(--od-accent); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
@@ -234,6 +252,7 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-big-number { font-size: 34px; font-weight: 600; line-height: 1.1; }
 .od-pin[class*="od-pin-"] .od-big-number { color: var(--od-sev); }
 .od-prewrap { white-space: pre-wrap; }
+.od-json { white-space: pre-wrap; word-break: break-word; font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-size: 12px; max-height: 24rem; overflow: auto; background: var(--od-code-bg); border: 1px solid var(--od-border); border-radius: 4px; padding: 8px 10px; }
 
 /* Queries */
 .od-queries { display: grid; grid-template-columns: 260px 1fr; gap: 20px; margin-top: 16px; align-items: start; }
@@ -301,6 +320,7 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-tile-good { --od-sev: var(--od-good); }
 .od-map-scroll { overflow: auto; border: 1px solid var(--od-border); border-radius: 6px; background: var(--od-panel); max-height: 72vh; }
 .od-map { display: block; font-family: inherit; }
+.od-zoom { display: inline-flex; align-items: center; margin-left: auto; }
 .od-map .od-h-healthy { --od-h: var(--od-good); } .od-map .od-h-degraded { --od-h: var(--od-warning); }
 .od-map .od-h-failing { --od-h: var(--od-bad); } .od-map .od-h-silent { --od-h: var(--od-muted); } .od-map .od-h-idle { --od-h: var(--od-border); }
 .od-edge { cursor: pointer; }
@@ -424,3 +444,15 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 
 /* ---- Files ---- */
 .od-preview { max-height: 75vh; }
+/* Overview board: pinned cards, each in a frame that also shows when its data's check is failing. */
+.od-checks-line { margin: 8px 0 16px; }
+.od-board { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; align-items: start; }
+.od-board-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 12px; border: 1px solid var(--od-border); border-radius: 6px; min-width: 0; background: var(--od-bg); }
+.od-board-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.od-board-head h3 { margin: 0; font-size: 15px; }
+.od-board-head h3 a { color: inherit; text-decoration: none; }
+.od-board-head h3 a:hover { text-decoration: underline; }
+.od-board-failing { border-color: var(--od-error); box-shadow: inset 3px 0 0 var(--od-error); }
+.od-board-failure { padding: 6px 10px; border-radius: 4px; background: color-mix(in srgb, var(--od-error) 8%, transparent); }
+.od-board-failure p { margin: 0 0 4px; }
+.od-board-card .od-list { margin: 0; }

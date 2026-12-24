@@ -5,21 +5,27 @@
 @inject SettingsService Settings
 @inject TimeProvider Time
 @inject ServiceHealthService Health
+@inject IEnumerable<IOverviewCards> CardProviders
 @inject IEnumerable<IOverviewContributor> Contributors
 @inject OpsDashboard.Core.Planning.PlannedWorkService PlannedWork
 
 <PageHeader Title="Overview" Description="@Today">
+    <Actions>
+        <FluentButton Appearance="@(_editing ? Appearance.Accent : Appearance.Outline)" IconStart="@(new Icons.Regular.Size16.Edit())"
+                      OnClick="() => _editing = !_editing">@(_editing ? "Done" : "Edit board")</FluentButton>
+    </Actions>
     <WhatItShows>
-        <p>The page the app opens on: open findings by severity, the state of each background check, blind spots
-            (things no check could look at) and upcoming planned maintenance.</p>
+        <p>Your board: cards you pinned from other pages (<em>Pin to Overview</em> on Kubernetes, Services, Alerts, Azure
+            status, the Timeline…), above them the open findings by severity, and a line on the background checks.</p>
     </WhatItShows>
     <HowItWorks>
-        <p>Background checks run on their own schedule while the app is open. Each run reports the problems it sees;
-            repeats are merged into one finding, and a finding that stops being reported for a while (30 minutes by default) is marked Cleared. Findings raised during planned work are held: shown, but no notification until it ends.
-            Everything here is read from the app's local database, so it shows at once.</p>
+        <p>Cards show what the background checks and the pages last read, so the Overview opens at once and adds no load.
+            Each card knows which check its data comes from: if that check is failing, or couldn't see part of what it
+            covers, the card says so rather than looking fine. <em>Edit board</em> reorders, removes and adds cards;
+            cards about one thing (a cluster, a service, a workload) are pinned from that thing's page.</p>
     </HowItWorks>
     <SeeItYourself>
-        <p>Each finding's "Why?" includes the CLI command that shows the same problem.</p>
+        <p>Each card links to its page, which has the commands that show the same data.</p>
     </SeeItYourself>
 </PageHeader>
 
@@ -52,135 +58,137 @@
     }
 </section>
 
-@if (_pinned.Count > 0)
-{
-    <section>
-        <h2>Pinned</h2>
-        <div class="od-pins">
-            @foreach (var item in _pinned)
-            {
-                <article class="od-pin @(item.Severity is { } s ? $"od-pin-{s.ToString().ToLowerInvariant()}" : "")" @key="item.Key">
-                    <h3>@item.Title</h3>
-                    <DynamicComponent Type="item.Component" Parameters="item.Parameters.ToDictionary(p => p.Key, p => p.Value)" />
-                </article>
-            }
-        </div>
-    </section>
+@{
+    var failing = Scheduler.Tasks.Where(t => _runs.GetValueOrDefault(t.Id) is { Succeeded: false }).ToList();
+    var lastRun = _runs.Values.Select(r => (DateTimeOffset?)r.StartedAt).Max();
 }
-
-<div class="od-columns">
-    <section>
-        <h2>Open findings</h2>
-        @if (_open.Count == 0)
-        {
-            <p class="od-muted">Nothing open.</p>
-        }
-        else
-        {
-            <ul class="od-list">
-                @foreach (var finding in _open.Take(10))
-                {
-                    <li>
-                        <SeverityBadge Severity="finding.Severity" />
-                        <a href="findings?key=@Uri.EscapeDataString(finding.Key)">@finding.Title</a>
-                        <span class="od-muted od-small">since @TimeText.Ago(finding.FirstSeen, Now)</span>
-                        @if (finding.IsHeld(Now))
-                        {
-                            <span class="od-tag" title="Raised during planned work: no notification until @finding.HeldUntil?.ToLocalTime().ToString("HH:mm")">held</span>
-                        }
-                    </li>
-                }
-            </ul>
-            @if (_open.Count > 10)
-            {
-                <a href="findings">All @_open.Count open findings</a>
-            }
-        }
-    </section>
-
-    <section>
-        <h2>Background checks</h2>
-        <table class="od-table">
-            <thead>
-                <tr><th>Check</th><th>Last run</th><th>Result</th><th></th></tr>
-            </thead>
-            <tbody>
-                @foreach (var task in Scheduler.Tasks)
-                {
-                    var run = _runs.GetValueOrDefault(task.Id);
-                    <tr>
-                        <td><span title="@task.Description">@task.Name</span></td>
-                        <td class="od-muted">@(run is null ? "Not yet" : TimeText.Ago(run.StartedAt, Now))</td>
-                        <td>
-                            @if (run is null)
-                            {
-                                <span class="od-muted">Waiting</span>
-                            }
-                            else if (!run.Succeeded)
-                            {
-                                <span class="od-bad">Failed</span>
-                                <WhyPanel Explanation="run.Explanation" />
-                            }
-                            else
-                            {
-                                <span class="od-good">OK</span>
-                                <span class="od-muted od-small">@run.FindingCount problem(s)</span>
-                            }
-                        </td>
-                        <td>
-                            <FluentButton Appearance="Appearance.Lightweight" Disabled="_running.Contains(task.Id)"
-                                          OnClick="() => RunNowAsync(task.Id)">Run now</FluentButton>
-                        </td>
-                    </tr>
-                }
-            </tbody>
-        </table>
-    </section>
-</div>
-
-<BlindSpotList Items="_blindSpots" />
-
-<section>
-    <h2>Planned maintenance</h2>
-    @if (!Health.HasProviders)
+<p class="od-checks-line">
+    <a href="checks">@Scheduler.Tasks.Count background checks</a> ·
+    @if (failing.Count > 0)
     {
-        <p class="od-muted">Not checked: no enabled plugin reports provider health.</p>
-    }
-    else if (Health.Latest is not { } health)
-    {
-        <p class="od-muted">Checking… (the Provider health check runs every 10 minutes).</p>
+        <span class="od-bad">@failing.Count failing: @string.Join(", ", failing.Select(t => t.Name))</span>
     }
     else
     {
-        var upcoming = HealthRules.UpcomingMaintenance(health.Events, Now);
-        @if (upcoming.Count == 0)
-        {
-            <p class="od-muted">None scheduled for your subscriptions (checked @TimeText.Ago(health.At, Now)).</p>
-        }
-        else
-        {
-            <ul class="od-list">
-                @foreach (var m in upcoming.Take(8))
-                {
-                    <li>
-                        <span class="od-tag">@(HealthRules.InProgress(m, Now) ? "in progress" : m.Start?.ToLocalTime().ToString("ddd d MMM HH:mm"))</span>
-                        <span>@m.Title</span>
-                        <span class="od-muted od-small">@string.Join(", ", m.Services.Take(3)) · @string.Join(", ", m.Regions.Take(3))</span>
-                    </li>
-                }
-            </ul>
-            <p class="od-muted od-small">Checked @TimeText.Ago(health.At, Now).</p>
-        }
+        <span class="od-good">all OK</span>
     }
-</section>
+    @if (lastRun is { } last)
+    {
+        <span class="od-muted"> · last run @TimeText.Ago(last, Now)</span>
+    }
+</p>
+
+@{
+    var cards = Board.Cards(Settings.Current);
+}
+@if (cards.Count == 0 && _pinned.Count == 0)
+{
+    <p class="od-muted">Nothing pinned. Use <em>Pin to Overview</em> on any page, or <em>Edit board</em> to add cards.</p>
+}
+
+<div class="od-board">
+    @foreach (var card in cards)
+    {
+        var kind = _kinds.GetValueOrDefault(card.Type);
+        var run = kind?.CheckId is { } checkId ? _runs.GetValueOrDefault(checkId) : null;
+        var checkFailing = run is { Succeeded: false };
+        <article class="od-board-card @(checkFailing ? "od-board-failing" : "")" @key="@($"{card.Type}|{card.Key}")">
+            <header class="od-board-head">
+                <h3>
+                    @if (kind is not null)
+                    {
+                        <a href="@kind.Href(card.Key)">@card.Title</a>
+                    }
+                    else
+                    {
+                        @card.Title
+                    }
+                </h3>
+                @if (_editing)
+                {
+                    <span>
+                        <FluentButton Appearance="Appearance.Stealth" Title="Move earlier" IconStart="@(new Icons.Regular.Size16.ArrowUp())" OnClick="() => Settings.Update(s => Board.Move(s, card, -1))" />
+                        <FluentButton Appearance="Appearance.Stealth" Title="Move later" IconStart="@(new Icons.Regular.Size16.ArrowDown())" OnClick="() => Settings.Update(s => Board.Move(s, card, 1))" />
+                        <FluentButton Appearance="Appearance.Stealth" Title="Remove from the Overview" IconStart="@(new Icons.Regular.Size16.Dismiss())" OnClick="() => Settings.Update(s => Board.Remove(s, card))" />
+                    </span>
+                }
+                else
+                {
+                    <FluentButton Appearance="Appearance.Stealth" Title="Unpin from the Overview" IconStart="@(new Icons.Filled.Size16.Pin())" OnClick="() => Settings.Update(s => Board.Remove(s, card))" />
+                }
+            </header>
+
+            @if (kind is null)
+            {
+                <p class="od-muted">The plugin that draws this card isn't enabled (see <a href="plugins">Plugins</a>).</p>
+            }
+            else
+            {
+                @if (checkFailing)
+                {
+                    <div class="od-board-failure">
+                        <p><strong>The @run!.Name check is failing</strong>, so this card may be out of date or empty.</p>
+                        <WhyPanel Explanation="run.Explanation" />
+                        <FluentButton Appearance="Appearance.Lightweight" Disabled="_running.Contains(run.CheckId)" OnClick="() => RunNowAsync(run.CheckId)">Run it now</FluentButton>
+                        <ProgressLine Show="_running.Contains(run.CheckId)" />
+                    </div>
+                }
+                else if (kind.CheckId is not null && run is null)
+                {
+                    <p class="od-muted od-small">Waiting for its background check's first run…</p>
+                }
+                <DynamicComponent Type="kind.Component" Parameters="@(new Dictionary<string, object?> { ["Key"] = card.Key })" />
+                @if (!checkFailing && run is { BlindSpots.Count: > 0 } partial)
+                {
+                    <p class="od-warn od-small"><a href="blind-spots">The @partial.Name check couldn't see @partial.BlindSpots.Count thing(s)</a>, so this may be incomplete.</p>
+                }
+            }
+        </article>
+    }
+
+    @foreach (var item in _pinned)
+    {
+        <article class="od-board-card od-pin @(item.Severity is { } s ? $"od-pin-{s.ToString().ToLowerInvariant()}" : "")" @key="item.Key">
+            <header class="od-board-head"><h3>@item.Title</h3></header>
+            <DynamicComponent Type="item.Component" Parameters="item.Parameters.ToDictionary(p => p.Key, p => p.Value)" />
+        </article>
+    }
+</div>
+
+@if (_editing)
+{
+    var addable = _kinds.Values.Where(k => !k.NeedsKey && !Board.IsPinned(Settings.Current, k.Type, null)).ToList();
+    <section>
+        <h2>Add a card</h2>
+        <p class="od-muted">Cards about one thing (a cluster, a service, a workload, a cache) are pinned from that thing's page with <em>Pin to Overview</em>.</p>
+        @if (addable.Count == 0)
+        {
+            <p class="od-muted">Every card that can be added from here is already on the board.</p>
+        }
+        <div class="od-board">
+            @foreach (var kind in addable)
+            {
+                <article class="od-board-card">
+                    <header class="od-board-head">
+                        <h3>@kind.Name</h3>
+                        <FluentButton Appearance="Appearance.Accent" OnClick="() => Settings.Update(s => Board.Toggle(s, kind.Type, null, kind.Name))">Add</FluentButton>
+                    </header>
+                    <p class="od-muted od-small">@kind.Description</p>
+                </article>
+            }
+        </div>
+        <FluentButton Appearance="Appearance.Lightweight" OnClick="() => Settings.Update(s => s.OverviewCards = null)">Reset to the default board</FluentButton>
+    </section>
+}
 
 @code {
     private IReadOnlyList<Finding> _open = [];
     private IReadOnlyList<OpsDashboard.Core.Planning.PlannedWork> _plannedWork = [];
     private Dictionary<string, CheckRun> _runs = [];
-    private IReadOnlyList<BlindSpot> _blindSpots = [];
     private IReadOnlyList<OverviewItem> _pinned = [];
+    private Dictionary<string, CardKind> _kinds = [];
     private readonly HashSet<string> _running = [];
+    private bool _editing;
 
     private readonly CancellationTokenSource _leaving = new();
 
@@ -191,11 +199,13 @@
 
     protected override void OnInitialized()
     {
+        _kinds = CardProviders.SelectMany(p => p.Kinds).GroupBy(k => k.Type).ToDictionary(g => g.Key, g => g.First());
         Load();
         Findings.Changed += OnChanged;
         Scheduler.Changed += OnChanged;
         Health.Changed += OnChanged;
         PlannedWork.Changed += OnChanged;
+        Settings.Changed += OnChanged;
         foreach (var contributor in Contributors)
             contributor.Changed += OnChanged;
         _ = TickAsync();
@@ -220,7 +230,6 @@
         _open = Findings.Open();
         _plannedWork = PlannedWork.Current().Where(w => w.Start - Now < TimeSpan.FromHours(24)).ToList();
         _runs = Scheduler.LatestRuns().ToDictionary(r => r.CheckId);
-        _blindSpots = _runs.Values.SelectMany(r => r.BlindSpots).ToList();
         _pinned = Contributors.SelectMany(c => c.Items()).OrderBy(i => i.Order).ThenBy(i => i.Title).ToList();
     }
 
@@ -229,7 +238,7 @@
         _running.Add(checkId);
         try
         {
-            await Scheduler.RunNowAsync(checkId, CancellationToken.None);
+            await Task.Run(() => Scheduler.RunNowAsync(checkId, CancellationToken.None));
         }
         finally
         {
@@ -249,6 +258,7 @@
         Scheduler.Changed -= OnChanged;
         Health.Changed -= OnChanged;
         PlannedWork.Changed -= OnChanged;
+        Settings.Changed -= OnChanged;
         foreach (var contributor in Contributors)
             contributor.Changed -= OnChanged;
         _leaving.Cancel();

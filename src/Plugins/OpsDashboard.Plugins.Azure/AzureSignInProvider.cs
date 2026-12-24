@@ -17,6 +17,8 @@ public sealed class AzureSignInProvider(TokenCredential credential, ExplanationE
 
     public async Task<SignInStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
+        // Asks the CLI afresh, so signing in again (or as someone else) is picked up by everything from here on.
+        (credential as CachedTokenCredential)?.Clear();
         try
         {
             var token = await credential.GetTokenAsync(new TokenRequestContext([ManagementScope]), cancellationToken);

@@ -118,7 +118,7 @@
         _statuses = [];
         _blindSpots = [];
         _problem = null;
-        if (_entry is not { Target.IsSet: true, Hidden: false } entry || !Telemetry.HasProviders)
+        if (_entry is not { Target.IsSet: true } entry || Catalog.IsHidden(entry.Name) || !Telemetry.HasProviders)
             return;
         _loading = true;
         try

@@ -1,0 +1,37 @@
+@* Services that are failing, degraded or gone silent, from the background check's latest map. *@
+@inject ServiceMapService Services
+@inject TimeProvider Time
+
+@if (Services.Latest is not { } latest)
+{
+    <p class="od-muted">Not read yet: it fills in after the Services check's first run.</p>
+}
+else
+{
+    var judged = latest.Map.Nodes.Where(n => n.Kind == ServiceKind.Service).Select(n => (Node: n, Verdict: ServiceRules.Judge(n))).ToList();
+    var unwell = judged.Where(x => x.Verdict.Health is ServiceHealth.Failing or ServiceHealth.Degraded or ServiceHealth.Silent)
+        .OrderBy(x => x.Verdict.Health switch { ServiceHealth.Failing => 0, ServiceHealth.Silent => 1, _ => 2 }).ToList();
+    @if (unwell.Count == 0)
+    {
+        <p class="od-good">All @judged.Count services healthy.</p>
+    }
+    else
+    {
+        <ul class="od-list">
+            @foreach (var (node, verdict) in unwell.Take(6))
+            {
+                <li>
+                    <span class="od-health-pill od-h-@verdict.Health.ToString().ToLowerInvariant()">@verdict.Health</span>
+                    <a href="services?select=@Uri.EscapeDataString(node.Id)">@node.Name</a>
+                    <span class="od-muted od-small">@string.Join("; ", verdict.Reasons)</span>
+                </li>
+            }
+        </ul>
+        <p class="od-small">@unwell.Count of @judged.Count services need a look.</p>
+    }
+    <p class="od-muted od-small">Read @TimeText.Ago(latest.At, Time.GetUtcNow())</p>
+}
+
+@code {
+    [Parameter] public string? Key { get; set; }
+}

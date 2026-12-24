@@ -221,7 +221,7 @@ public sealed class TelemetryService(
 
     /// <summary>Services in the catalogue with a target, not hidden.</summary>
     public IReadOnlyList<ServiceInfo> TargetedServices() =>
-        catalog.All().Where(s => s.Target is { IsSet: true } && !s.Hidden).ToList();
+        catalog.All().Where(s => s.Target is { IsSet: true } && !catalog.IsHidden(s.Name)).ToList();
 
     public async Task<ProviderResult<IReadOnlyList<SloStatus>>> GetSloAsync(EnvironmentDefinition environment, CancellationToken cancellationToken)
     {

@@ -1,72 +1,14 @@
 using System.Globalization;
 using System.Text.Json;
-using OpsDashboard.Core.Changes;
 using OpsDashboard.Core.Model;
 using OpsDashboard.Core.Providers;
 
 namespace OpsDashboard.Plugins.Azure;
 
-/// <summary>Azure's own change log (Resource Graph <c>resourcechanges</c>) and configuration changes, as change events. Pure, so it's unit tested.</summary>
+/// <summary>Azure configuration changes (App Configuration and Key Vault), as change events. Pure, so it's unit tested.</summary>
 internal static class AzureChangeGraph
 {
-    public const string ResourceChangesSource = "Azure resource changes";
     public const string ConfigChangesSource = "Azure configuration changes";
-    public const int MaxResourceChanges = 500;
-
-    /// <summary>Resource Graph keeps changes for 14 days.</summary>
-    public static readonly TimeSpan ResourceChangeHistory = TimeSpan.FromDays(14);
-
-    public static string ResourceChangesQuery(IReadOnlyList<CloudScope> scopes, DateTimeOffset from, DateTimeOffset to) =>
-        $"""
-        resourcechanges
-        | where {ResourceGraph.ScopeFilter(scopes)}
-        | extend changeTime = todatetime(properties.changeAttributes.timestamp)
-        | where changeTime between (datetime({Iso(from)}) .. datetime({Iso(to)}))
-        | project changeTime, target = tostring(properties.targetResourceId), targetType = tostring(properties.targetResourceType),
-            changeType = tostring(properties.changeType), changedBy = tostring(properties.changeAttributes.changedBy),
-            clientType = tostring(properties.changeAttributes.clientType), operation = tostring(properties.changeAttributes.operation),
-            changeCount = toint(properties.changeAttributes.changesCount)
-        | order by changeTime desc
-        """.Replace("\r", "");
-
-    public static IReadOnlyList<ChangeEvent> ParseResourceChanges(string json, string environment)
-    {
-        using var doc = JsonDocument.Parse(json);
-        if (doc.RootElement.ValueKind != JsonValueKind.Array)
-            return [];
-
-        var changes = new List<ChangeEvent>();
-        foreach (var row in doc.RootElement.EnumerateArray())
-        {
-            if (Time(row, "changeTime") is not { } at || Str(row, "target") is not { Length: > 0 } target)
-                continue;
-            var name = target.TrimEnd('/')[(target.TrimEnd('/').LastIndexOf('/') + 1)..];
-            var verb = Str(row, "changeType") switch
-            {
-                "Create" => "created",
-                "Delete" => "deleted",
-                "Update" => "updated",
-                var other => other?.ToLowerInvariant() ?? "changed",
-            };
-            var type = Str(row, "targetType") is { Length: > 0 } t ? ShortType(t) : "";
-            var count = Int(row, "changeCount") is > 0 and var n ? $"{n} propert{(n == 1 ? "y" : "ies")}" : null;
-            changes.Add(new ChangeEvent(at, $"{type} {name} {verb}".Trim(), ChangeKind.Infrastructure, ResourceChangesSource)
-            {
-                Detail = string.Join(" · ", new[] { count, Str(row, "operation"), Str(row, "clientType") }.Where(s => !string.IsNullOrWhiteSpace(s))),
-                Actor = Str(row, "changedBy") is { Length: > 0 } by && !by.Equals("Unspecified", StringComparison.OrdinalIgnoreCase) ? by : null,
-                Provider = ProviderNames.Azure,
-                EnvironmentName = environment,
-                ResourceId = target,
-                Url = $"https://portal.azure.com/#@/resource{target}/changeAnalysis",
-            });
-        }
-        return changes;
-    }
-
-    /// <summary>"Microsoft.Web/sites" → "sites"; "Microsoft.Sql/servers/databases" → "databases".</summary>
-    public static string ShortType(string type) => type[(type.LastIndexOf('/') + 1)..];
-
-    // ---- configuration (App Configuration and Key Vault) ----
 
     public const string AppConfigurationType = "microsoft.appconfiguration/configurationstores";
     public const string KeyVaultType = "microsoft.keyvault/vaults";
@@ -113,16 +55,16 @@ internal static class AzureChangeGraph
         var link = $"https://portal.azure.com/#@/resource{store.Id}/kvs";
         if (key.StartsWith(FeatureFlagPrefix, StringComparison.OrdinalIgnoreCase))
         {
-            return new ChangeEvent(at, $"Feature flag {key[FeatureFlagPrefix.Length..]}{label} {FlagState(Str(revision, "value") ?? "")}", ChangeKind.Configuration, ConfigChangesSource)
+            return new ChangeEvent(at, ChangeKind.Configuration, $"Feature flag {key[FeatureFlagPrefix.Length..]}{label} {FlagState(Str(revision, "value") ?? "")}", ConfigChangesSource)
             {
-                Detail = $"App Configuration {store.Name}", Provider = ProviderNames.Azure, EnvironmentName = environment, ResourceId = store.Id, Url = link,
+                Detail = $"App Configuration {store.Name}", EnvironmentName = environment, ResourceId = store.Id, Link = link,
             };
         }
 
         var what = string.Equals(Str(revision, "content_type"), KeyVaultReference, StringComparison.OrdinalIgnoreCase) ? "Key Vault reference" : "Setting";
-        return new ChangeEvent(at, $"{what} {key}{label} changed", ChangeKind.Configuration, ConfigChangesSource)
+        return new ChangeEvent(at, ChangeKind.Configuration, $"{what} {key}{label} changed", ConfigChangesSource)
         {
-            Detail = $"App Configuration {store.Name} (value not read)", Provider = ProviderNames.Azure, EnvironmentName = environment, ResourceId = store.Id, Url = link,
+            Detail = $"App Configuration {store.Name} (value not read)", EnvironmentName = environment, ResourceId = store.Id, Link = link,
         };
     }
 
@@ -157,13 +99,13 @@ internal static class AzureChangeGraph
             return null;
         var name = (Str(item, "id") ?? "").TrimEnd('/').Split('/')[^1];
         var added = Unix("created") is { } created && Math.Abs((updated - created).TotalSeconds) < 2;
-        return new ChangeEvent(updated, $"Key Vault {kind} {name} {(added ? "added" : "updated")}", ChangeKind.Configuration, ConfigChangesSource)
+        return new ChangeEvent(updated, ChangeKind.Configuration, $"Key Vault {kind} {name} {(added ? "added" : "updated")}", ConfigChangesSource)
         {
             Detail = $"Key Vault {vault.Name} (value not read)",
-            Provider = ProviderNames.Azure,
+           
             EnvironmentName = environment,
             ResourceId = vault.Id,
-            Url = $"https://portal.azure.com/#@/resource{vault.Id}/{kind}s",
+            Link = $"https://portal.azure.com/#@/resource{vault.Id}/{kind}s",
         };
     }
 
@@ -201,8 +143,6 @@ internal static class AzureChangeGraph
                 "Networking: does the store allow access from your network?",
             ],
             $"az appconfig revision list --name {store.Name} --fields key label last_modified --top 20 --auth-mode login");
-
-    private static string Iso(DateTimeOffset t) => t.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
 
     private static string? Str(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

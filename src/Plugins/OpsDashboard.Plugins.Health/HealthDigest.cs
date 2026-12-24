@@ -3,6 +3,7 @@ using OpsDashboard.Core.Digest;
 using OpsDashboard.Core.Expiry;
 using OpsDashboard.Core.Model;
 using OpsDashboard.Core.Pipelines;
+using OpsDashboard.Core.Providers;
 
 namespace OpsDashboard.Plugins.Health;
 
@@ -73,33 +74,31 @@ public sealed class JobsDigest(PipelineService pipelines) : IDigestContributor
 }
 
 /// <summary>The digest's alerts: what fired in the period, still firing first.</summary>
-public sealed class AlertsDigest(AlertService alerts) : IDigestContributor
+public sealed class AlertsDigest(AlertService alerts, TimeProvider time) : IDigestContributor
 {
     public int Order => 32;
 
     public async Task<DigestSection?> GetSectionAsync(DigestScope scope, CancellationToken cancellationToken)
     {
-        var environments = scope.Environments.Where(alerts.Covers).ToList();
-        if (environments.Count == 0)
+        if (!alerts.HasProviders)
             return null;
-        var days = (int)Math.Ceiling((DateTimeOffset.UtcNow - scope.Since).TotalDays);
-        var result = await alerts.GetAsync(environments, Math.Clamp(days, 1, 30), cancellationToken);
-        return Section(result.Items, scope.Since);
+        var result = await alerts.GetAsync(scope.Environments, time.GetUtcNow() - scope.Since, cancellationToken);
+        return Section(result.Alerts, scope.Since);
     }
 
     public static DigestSection Section(IReadOnlyList<CloudAlert> alerts, DateTimeOffset since)
     {
-        var groups = AlertRules.Group(alerts.Where(a => a.Start >= since || a.IsFiring));
+        var groups = AlertRules.Group(alerts.Where(a => a.Start >= since || a.StillFiring));
         return new DigestSection("Alerts", "Alert")
         {
             Summary = $"{groups.Count} alert rule{(groups.Count == 1 ? "" : "s")} fired, {groups.Count(g => g.StillFiring)} still firing",
             NeedsAttention = groups.Any(g => g.StillFiring && g.Severity >= Severity.Error),
-            Href = "alerts",
+            Href = groups.Count == 0 ? null : AlertLinks.Page(groups[0].Latest.Provider),
             Items = groups.Select(g => new DigestItem(g.StillFiring ? g.Severity : Severity.Info, $"{g.Latest.Name} on {g.Latest.TargetDisplay}")
             {
                 Detail = AlertRules.Describe(g),
-                EnvironmentName = g.EnvironmentName,
-                Href = $"alerts?env={Uri.EscapeDataString(g.EnvironmentName)}&q={Uri.EscapeDataString(g.Latest.Name)}",
+                EnvironmentName = g.Latest.EnvironmentName,
+                Href = AlertLinks.Page(g.Latest.Provider, g.Latest.Name),
                 At = g.Last,
             }).ToList(),
         };

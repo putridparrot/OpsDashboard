@@ -23,42 +23,6 @@ public sealed class AzureChangeGraphTests
         });
 
     [Fact]
-    public void Resource_changes_query_is_scoped_and_bounded()
-    {
-        var kql = AzureChangeGraph.ResourceChangesQuery([new CloudScope(ProviderNames.Azure, ScopeKinds.Subscription, "sub-1", "sub")], T0.AddHours(-6), T0);
-
-        Assert.StartsWith("resourcechanges", kql);
-        Assert.Contains("subscriptionId =~ 'sub-1'", kql);
-        Assert.Contains("between (datetime(2026-11-02T03:00:00Z) .. datetime(2026-11-02T09:00:00Z))", kql);
-    }
-
-    [Fact]
-    public void Resource_changes_are_parsed_into_changes()
-    {
-        var change = Assert.Single(AzureChangeGraph.ParseResourceChanges("""
-            [{"changeTime":"2026-11-02T08:30:00Z","target":"/subscriptions/s/resourceGroups/rg/providers/Microsoft.Web/sites/orders",
-              "targetType":"Microsoft.Web/sites","changeType":"Update","changedBy":"alice@example.com","clientType":"Azure Portal",
-              "operation":"Microsoft.Web/sites/write","changeCount":2}]
-            """, "prod"));
-
-        Assert.Equal("sites orders updated", change.Title);
-        Assert.Equal(ChangeKind.Infrastructure, change.Kind);
-        Assert.Equal("alice@example.com", change.Actor);
-        Assert.Equal("prod", change.EnvironmentName);
-        Assert.Contains("2 properties", change.Detail);
-        Assert.EndsWith("/sites/orders/changeAnalysis", change.Url);
-    }
-
-    [Fact]
-    public void An_unspecified_actor_is_left_out()
-    {
-        var change = AzureChangeGraph.ParseResourceChanges("""[{"changeTime":"2026-11-02T08:30:00Z","target":"/x/y","changeType":"Create","changedBy":"Unspecified"}]""", "prod").Single();
-
-        Assert.Null(change.Actor);
-        Assert.Equal("y created", change.Title);
-    }
-
-    [Fact]
     public void A_setting_change_never_uses_its_value()
     {
         var change = AzureChangeGraph.FromRevision(Json("""{"key":"Orders:Timeout","label":"prod","last_modified":"2026-11-02T08:00:00Z","value":"s3cret"}"""), Store, "prod")!;
@@ -117,7 +81,7 @@ public sealed class AzureChangeGraphTests
 
         Assert.Equal("Key Vault secret DbPassword added", added!.Title);
         Assert.Equal("Key Vault secret DbPassword updated", changed!.Title);
-        Assert.EndsWith("/secrets", changed.Url);
+        Assert.EndsWith("/secrets", changed.Link);
     }
 
     [Fact]

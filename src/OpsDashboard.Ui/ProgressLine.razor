@@ -1,0 +1,11 @@
+@* The app's busy indicator on pages: a thin line, never a spinner. It always takes its height, so nothing jumps. *@
+<div class="od-progress-slot">
+    @if (Show)
+    {
+        <FluentProgress Width="100%" />
+    }
+</div>
+
+@code {
+    [Parameter] public bool Show { get; set; }
+}

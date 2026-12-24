@@ -23,17 +23,17 @@ under the local app-data folder (`%LOCALAPPDATA%` on Windows, `~/Library/Applica
 |---|---|
 | `src/OpsDashboard.Core` | Cloud-neutral core: shared records, plugin contract, provider capability interfaces, explanation rules, findings, background-check scheduler, page cache, settings, SQLite store. Knows nothing about any cloud. |
 | `src/OpsDashboard.Ui` | Shared Blazor components: page header with help flyout, flyout, refresh bar, "Why?" panel, blind spots, environment picker, code editor. |
-| `src/OpsDashboard.App` | The app itself: navigation, top bar, theme, Overview, Findings, Plugins, Settings, start-up (`AppStartup`) and the `IDesktopHost` contract the native hosts implement. |
+| `src/OpsDashboard.App` | The app itself: navigation, top bar, theme, Overview, Timeline, Findings, Blind spots, Checks, Plugins, Settings, start-up (`AppStartup`) and the `IDesktopHost` contract the native hosts implement. |
 | `src/OpsDashboard.Desktop.Windows` | Windows host: WPF + BlazorWebView, tray icon (coloured by the worst open finding), notifications, dark title bar. |
 | `src/OpsDashboard.Desktop.CrossPlatform` | macOS / Linux host: Photino window (also runs on Windows, without a tray). |
-| `src/Plugins/OpsDashboard.Plugins.Azure` | Azure: sign-in (Azure CLI / azd / Azure PowerShell login), subscriptions and resource groups, Resource Graph inventory, AKS clusters (and what Container Insights recorded about them), Service Health and Resource Health (the **Azure status** page), KQL against Resource Graph and Log Analytics, Azure "Why?" rules. |
+| `src/Plugins/OpsDashboard.Plugins.Azure` | Azure: sign-in (Azure CLI / azd / Azure PowerShell login), subscriptions and resource groups, Resource Graph inventory, AKS clusters (and what Container Insights recorded about them), Service Health and Resource Health (the **Azure status** page), Azure Monitor alerts (the **Azure alerts** page), KQL against Resource Graph and Log Analytics, Azure "Why?" rules. |
 | `src/Plugins/OpsDashboard.Plugins.Inventory` | The cloud-neutral Resources page. |
 | `src/Plugins/OpsDashboard.Plugins.Kubernetes` | Kubernetes: problems, workloads, routes, Helm releases, events archive, workload pages with pod stories, live logs. |
 | `src/Plugins/OpsDashboard.Plugins.Queries` | The query library: save, run and pin queries (in any language a provider offers) to the Overview. |
 | `src/Plugins/OpsDashboard.Plugins.Services` | The services map: services, the calls between them and their health, from every cloud's application telemetry. |
 | `src/Plugins/OpsDashboard.Plugins.Telemetry` | App telemetry: issues, investigate a ticket, transactions, support lookup, slowdowns, service targets, stray telemetry. |
-| `src/Plugins/OpsDashboard.Plugins.Timeline` | Timeline, planned work and the daily digest. |
-| `src/Plugins/OpsDashboard.Plugins.Health` | Quiet failures: expiring secrets and certificates, message queues, background jobs, the cloud's own alerts. |
+| `src/Plugins/OpsDashboard.Plugins.Timeline` | Planned work and the daily digest. (The Timeline itself is in the app and the core.) |
+| `src/Plugins/OpsDashboard.Plugins.Health` | Quiet failures: expiring secrets and certificates, message queues, background jobs. |
 | `src/Plugins/OpsDashboard.Plugins.Signals` | Signals: numbers tracked over time, forecasts and your rules about them. |
 | `src/Plugins/OpsDashboard.Plugins.Releases` | Releases: what runs where, whether a new version made things worse, what went into it, deployment history. |
 | `src/Plugins/OpsDashboard.Plugins.Environments` | Changes and cost: snapshots of each environment, what changed between two of them, daily cost and cost jumps. |
@@ -241,8 +241,9 @@ clusters, and the services map (the app and its Application Insights). Other lin
   through `IDependencyLookup` (Azure: Resource Graph, with network access and Resource Health). Rules only; no AI.
 - **Service catalogue** (Services → click a service → *Who owns this*): owner, team, on-call, repository, runbook, links and
   notes per service, kept with your settings (so exported and imported with them). **Hide** marks known noise, such as a
-  developer's machine reporting to a shared environment: it's left off the map and the Services check ignores it.
-- **Shared contracts**: `IChangeSource` (Timeline and "What changed?"), `IDigestContributor`, `IInvestigationContributor` and
+  developer's machine reporting to a shared environment: it, and the other names the catalogue gives it, are left off the map,
+  checks, issues, releases and targets.
+- **Shared contracts**: `IChangeFeed` (Timeline and "What changed?"), `IDigestContributor`, `IInvestigationContributor` and
   `ISignalSource`. The Plugins page lists which plugin contributes each.
 
 ## App telemetry
@@ -282,19 +283,19 @@ your settings, so they're exported and imported with them.
 
 ## Timeline, planned work and the digest
 
-The **Timeline and digest** plugin (`OpsDashboard.Plugins.Timeline`) and the core behind it (`Core/Changes`, `Core/Planning`,
-`Core/Digest`) answer "what changed?" and "what happened since yesterday?".
+The **Timeline** page is in the app (`Core/Timeline`); the **Planned work and digest** plugin (`OpsDashboard.Plugins.Timeline`)
+adds the rest, on `Core/Changes`, `Core/Planning` and `Core/Digest`. Together they answer "what changed?" and "what happened
+since yesterday?".
 
-- **Change sources** (`IChangeSource`, all read-only): provider outages and maintenance and resources becoming unavailable (core,
-  from every provider's service health); **Azure resource changes** (Resource Graph `resourcechanges`: who created, changed or
-  deleted what, kept by Azure for 14 days); **Azure configuration changes** (App Configuration settings and feature flags, Key
-  Vault secrets and certificates added or updated; setting values are never requested, feature flags only say on or off, and
-  Key Vault is read from metadata; needs App Configuration Data Reader / Key Vault Reader); **Kubernetes rollouts** (a new
-  ReplicaSet replacing the old one, from the local event archive) and **Helm** installs and upgrades (remembered from each
-  snapshot, since Helm keeps only a few revisions). A source that can't be read becomes a blind spot that says which role is missing.
-- **Timeline** (`/timeline`): changes, findings as they were first raised and planned work, for the selected environments and
+- **Change feeds** (`IChangeFeed`, all read-only): alerts that fired, provider outages and maintenance, and planned work (core);
+  **Azure resource changes** (Resource Graph `resourcechanges`: who created, changed or deleted what, kept by Azure for 14
+  days); **Azure configuration changes** (App Configuration settings and feature flags, Key Vault secrets and certificates added
+  or updated; setting values are never requested, feature flags only say on or off, and Key Vault is read from metadata; needs
+  App Configuration Data Reader / Key Vault Reader); **Kubernetes rollouts**, including Helm; releases, deployment history and
+  environment snapshots. A feed that can't be read becomes a blind spot that says why.
+- **Timeline** (`/timeline`): what the feeds report and findings as they were first raised, for the selected environments and
   range, with the **first sign of trouble** and the changes in the 2 hours before it as likely causes (`TimelineRules`). Filter
-  with words (`orders -nightly`), include or leave out hidden services, and **Copy as Markdown** for a ticket or post-mortem.
+  with words (`orders -nightly`), and copy it as Markdown for a ticket or post-mortem.
 - **What changed?** on every Warning-or-worse finding: the changes in the 6 hours before it first appeared.
 - **Planned work** (`/planned-work`): a title, environments and a time. New findings raised during it are *held*: recorded and
   shown (tagged "held") but no notification or tray alert until 10 minutes after it ends; critical ones still notify unless you
@@ -315,8 +316,8 @@ The **Timeline and digest** plugin (`OpsDashboard.Plugins.Timeline`) and the cor
 ## Quiet failures: expiry, message queues, background jobs, alerts, health checks
 
 Things that break without an exception in anyone's telemetry. The core defines what's read (`IExpiryProvider`,
-`IMessagingProvider`, `IPipelineProvider`, `IAlertProvider` in `Core/Expiry`, `Core/Messaging`, `Core/Pipelines`, `Core/Alerts`) and
-judges it (`ExpiryRules`, `MessagingRules`, `BackgroundJobRules`, `AlertRules`, all unit tested); the Azure plugin reads it; the
+`IMessagingProvider`, `IPipelineProvider` in `Core/Expiry`, `Core/Messaging`, `Core/Pipelines`) and
+judges it (`ExpiryRules`, `MessagingRules`, `BackgroundJobRules`, all unit tested); the Azure plugin reads it; the
 **Quiet failures** plugin (`OpsDashboard.Plugins.Health`) shows it, checks it in the background and adds it to the digest. All of
 it is read-only, and each provider that can't be read becomes a blind spot that says which role or network is missing.
 
@@ -334,7 +335,7 @@ it is read-only, and each provider that can't be read becomes a blind spot that 
   whose latest run failed is an error; one that failed three times in a day, or stopped running (nothing for three times its usual
   interval), a warning. Open one for the failed activities or actions, innermost cause first, with what Data Factory and Logic Apps
   error codes mean (`AzureHealthKnowledge`), and what usually stops a job that stopped. Inputs and outputs are never read.
-- **Alerts** (`/alerts`): Azure Monitor alerts (log search, metric, activity log, smart detection, Prometheus, Service Health,
+- **Azure alerts** (`/azure/alerts`, in the Azure plugin; `IAlertProvider` and `AlertRules` in the core): Azure Monitor alerts (log search, metric, activity log, smart detection, Prometheus, Service Health,
   Site Recovery) from Resource Graph, repeat firings of a rule on a target grouped together, with what kind of alert it is and what
   its condition measured. Each rule still firing is a finding at the alert's own severity. Alerts are never acknowledged or closed.
 - **Health checks** (core, `HttpHealthCheckService`): add health endpoints per environment on a service's panel on the services

@@ -38,8 +38,18 @@ public sealed class QueryService(IEnumerable<IQueryRunner> providers, SettingsSe
         _latest.TryRemove(id, out _);
     }
 
-    public Task<IReadOnlyList<QueryTarget>> ListTargetsAsync(string provider, string kind, IReadOnlyList<EnvironmentDefinition> environments, CancellationToken cancellationToken) =>
-        Provider(provider).ListTargetsAsync(kind, environments.SelectMany(e => e.ScopesFor(provider)).Distinct().ToList(), cancellationToken);
+    /// <summary>
+    /// Targets in each environment, asked one environment at a time: its own limits (e.g. chosen Application
+    /// Insights) apply to it alone, not to the others.
+    /// </summary>
+    public async Task<IReadOnlyList<QueryTarget>> ListTargetsAsync(string provider, string kind, IReadOnlyList<EnvironmentDefinition> environments, CancellationToken cancellationToken)
+    {
+        var perEnvironment = await Task.WhenAll(environments
+            .Select(e => e.ScopesFor(provider))
+            .Where(scopes => scopes.Count > 0)
+            .Select(scopes => Provider(provider).ListTargetsAsync(kind, scopes, cancellationToken)));
+        return perEnvironment.SelectMany(t => t).DistinctBy(t => t.Id.ToLowerInvariant()).ToList();
+    }
 
     public QueryRequest Request(SavedQuery query)
     {

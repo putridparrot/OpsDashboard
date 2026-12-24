@@ -17,6 +17,9 @@ public sealed class ServicesPlugin : IOpsPlugin
 
     public IReadOnlyList<NavItem> NavItems { get; } = [new("Services", "services", "Organization", 45)];
 
-    public void ConfigureServices(IServiceCollection services) =>
+    public void ConfigureServices(IServiceCollection services)
+    {
         services.AddSingleton<Core.Providers.IResourceLinkProvider, ServiceResourceLinks>();
+        services.AddSingleton<Core.Plugins.IOverviewCards, Cards.ServicesCards>();
+    }
 }

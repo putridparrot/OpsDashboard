@@ -1,6 +1,6 @@
 @* Lines over time, with deployments marked. One scale per panel; hover (or focus it and use the arrow keys) for the values at a time. *@
 @using System.Globalization
-@using OpsDashboard.Core.Changes
+@using OpsDashboard.Core.Providers
 @using OpsDashboard.Core.Queries
 
 <div class="od-chart">
@@ -93,7 +93,7 @@
                     {
                         <a href="@href">@m.Change.Title</a>
                     }
-                    else if (m.Change.Url is { } url)
+                    else if (m.Change.Link is { } url)
                     {
                         <ExternalLink Url="@url">@m.Change.Title</ExternalLink>
                     }

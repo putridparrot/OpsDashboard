@@ -22,17 +22,9 @@ public sealed class AzureServiceMap(ResourceGraphClient graph, TokenCredential c
     public async Task<ProviderResult<ServiceMap>> GetMapAsync(IReadOnlyList<CloudScope> scopes, TimeSpan window, CancellationToken cancellationToken)
     {
         var (reachable, blindSpots) = await AzureAccess.ReachableAsync(discovery, scopes, SourceName, cancellationToken);
-        if (reachable.Count == 0)
-            return new ProviderResult<ServiceMap>(ServiceMap.Empty(window), blindSpots);
-
         var subscriptions = ResourceGraph.SubscriptionIds(reachable);
-        var componentsTask = Table($"""
-            Resources
-            | where type =~ 'microsoft.insights/components'
-            | where {ResourceGraph.ScopeFilter(reachable)}
-            | project id, name
-            """, subscriptions, cancellationToken);
-        var sitesTask = Table($"""
+        var componentsTask = ComponentsAsync(scopes, reachable, cancellationToken);
+        var sitesTask = reachable.Count == 0 ? Task.FromResult(new Rows([])) : Table($"""
             Resources
             | where type =~ 'microsoft.web/sites'
             | where {ResourceGraph.ScopeFilter(reachable)}
@@ -46,19 +38,15 @@ public sealed class AzureServiceMap(ResourceGraphClient graph, TokenCredential c
 
         if (components.Count == 0)
         {
-            blindSpots.Add(new BlindSpot(SourceName, "services", "No Application Insights resources in these scopes, so there's no telemetry to draw from.",
-                new Explanation("services.no-telemetry", "No Application Insights",
-                    "The services map is built from Application Insights request and dependency telemetry, and none of the environment's subscriptions or resource groups has an Application Insights resource.",
-                    ["Add the subscription or resource group that holds your Application Insights resources to the environment.", "Instrument the services with Application Insights or OpenTelemetry (Azure Monitor exporter)."],
-                    $"az graph query -q \"Resources | where type =~ 'microsoft.insights/components' | project name, resourceGroup\" --subscriptions {string.Join(' ', subscriptions)}")));
+            if (reachable.Count > 0)
+                blindSpots.Add(NoTelemetry(subscriptions));
             return new ProviderResult<ServiceMap>(ServiceMap.Empty(window), blindSpots);
         }
 
         using var gate = new SemaphoreSlim(Parallel);
         var maps = await Task.WhenAll(components.Select(async component =>
         {
-            var id = component["id"]!;
-            var name = component.GetValueOrDefault("name") ?? id;
+            var (id, name) = component;
             await gate.WaitAsync(cancellationToken);
             try
             {
@@ -91,21 +79,12 @@ public sealed class AzureServiceMap(ResourceGraphClient graph, TokenCredential c
         IReadOnlyList<CloudScope> scopes, string kql, TimeSpan range, CancellationToken cancellationToken)
     {
         var (reachable, blindSpots) = await AzureAccess.ReachableAsync(discovery, scopes, SourceName, cancellationToken);
-        if (reachable.Count == 0)
-            return ([], blindSpots);
-
-        var components = await Table($"""
-            Resources
-            | where type =~ 'microsoft.insights/components'
-            | where {ResourceGraph.ScopeFilter(reachable)}
-            | project id, name
-            """, ResourceGraph.SubscriptionIds(reachable), cancellationToken);
+        var components = await ComponentsAsync(scopes, reachable, cancellationToken);
 
         using var gate = new SemaphoreSlim(Parallel);
         var results = await Task.WhenAll(components.Select(async c =>
         {
-            var id = c["id"]!;
-            var name = c.GetValueOrDefault("name") ?? id;
+            var (id, name) = c;
             await gate.WaitAsync(cancellationToken);
             try
             {
@@ -125,6 +104,35 @@ public sealed class AzureServiceMap(ResourceGraphClient graph, TokenCredential c
         return (results.Where(r => r.Rows is not null).Select(r => (r.Id, r.Name, r.Rows!)).ToList(), blindSpots);
     }
 
+    /// <summary>
+    /// The Application Insights resources to read: the environment's chosen telemetry sources when it lists any (they
+    /// may live outside its subscriptions), otherwise every one in its subscriptions and resource groups.
+    /// </summary>
+    private async Task<IReadOnlyList<(string Id, string Name)>> ComponentsAsync(IReadOnlyList<CloudScope> scopes, IReadOnlyList<CloudScope> reachable, CancellationToken cancellationToken)
+    {
+        var chosen = AzureScopes.TelemetrySources(scopes);
+        if (chosen.Count > 0)
+            return chosen.Select(s => (s.Id, s.Id[(s.Id.LastIndexOf('/') + 1)..])).ToList();
+        if (reachable.Count == 0)
+            return [];
+
+        var rows = await Table($"""
+            Resources
+            | where type =~ 'microsoft.insights/components'
+            | where {ResourceGraph.ScopeFilter(reachable)}
+            | project id, name
+            """, ResourceGraph.SubscriptionIds(reachable), cancellationToken);
+        return rows.Where(r => r.GetValueOrDefault("id") is { Length: > 0 }).Select(r => (r["id"]!, r.GetValueOrDefault("name") ?? r["id"]!)).ToList();
+    }
+
+    private static BlindSpot NoTelemetry(IReadOnlyList<string> subscriptions) =>
+        new(AppInsightsMap.SourceName, "services", "No Application Insights resources in these scopes, so there's no telemetry to draw from.",
+            new Explanation("services.no-telemetry", "No Application Insights",
+                "The services map is built from Application Insights request and dependency telemetry, and none of the environment's subscriptions or resource groups has an Application Insights resource.",
+                ["If your Application Insights resources are in another subscription or a shared monitoring group, add them to the environment in Settings (they're listed under each subscription as telemetry sources).",
+                 "Instrument the services with Application Insights or OpenTelemetry (Azure Monitor exporter)."],
+                $"az graph query -q \"Resources | where type =~ 'microsoft.insights/components' | project name, resourceGroup, subscriptionId\" --subscriptions {string.Join(' ', subscriptions)}"));
+
     public async Task<ServiceDetails> GetDetailsAsync(ServiceNode node, TimeSpan window, CancellationToken cancellationToken)
     {
         if (node.Kind != ServiceKind.Service || node.Origins.Count == 0)
@@ -135,6 +143,7 @@ public sealed class AzureServiceMap(ResourceGraphClient graph, TokenCredential c
         var exceptionsQuery = AppInsightsMap.ExceptionsQuery(node.Name, window);
         var operations = Logs(source, operationsQuery, window, cancellationToken);
         var exceptions = Logs(source, exceptionsQuery, window, cancellationToken);
+        var identity = IdentityAsync(source, node.Name, window, cancellationToken);
 
         var ops = (await operations).Select(r => new OperationStats(r.GetValueOrDefault("name") ?? "",
                 new TrafficStats(Long(r, "requests"), Long(r, "failures"), Double(r, "p95")))
@@ -151,7 +160,27 @@ public sealed class AzureServiceMap(ResourceGraphClient graph, TokenCredential c
             })
             .ToList();
 
-        return new ServiceDetails(ops, errors, [Command(source, operationsQuery, window), Command(source, exceptionsQuery, window)]);
+        return new ServiceDetails(ops, errors,
+            [Command(source, operationsQuery, window), Command(source, exceptionsQuery, window), Command(source, AppInsightsMap.InstancesQuery(node.Name, window), window)])
+        {
+            Identity = await identity,
+        };
+    }
+
+    /// <summary>Who is sending the service's telemetry; the slower look at custom properties only for services with no proper name.</summary>
+    private async Task<ServiceIdentity?> IdentityAsync(string source, string role, TimeSpan window, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var instances = Logs(source, AppInsightsMap.InstancesQuery(role, window), window, cancellationToken);
+            var hosts = Logs(source, AppInsightsMap.HostsQuery(role, window), window, cancellationToken);
+            var clues = ServiceIdentity.IsUnnamed(role) ? Logs(source, AppInsightsMap.CluesQuery(role, window), window, cancellationToken) : Task.FromResult(new Rows([]));
+            return AppInsightsMap.Identity(await instances, await hosts, await clues);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null; // the operations and exceptions still show
+        }
     }
 
     /// <summary>The query that shows everything recorded for one operation, in order.</summary>

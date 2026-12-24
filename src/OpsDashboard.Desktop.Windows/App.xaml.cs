@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
@@ -64,11 +65,34 @@ public partial class App : Application
                  @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) is 0,
     };
 
+    /// <summary>How long shutdown may take before the process exits anyway.</summary>
+    private static readonly TimeSpan ShutdownLimit = TimeSpan.FromSeconds(5);
+
     protected override void OnExit(ExitEventArgs e)
     {
         _tray?.Dispose();
-        _startup?.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        _services?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+        // Dispose off the UI thread: anything awaited without ConfigureAwait(false) would otherwise post its
+        // continuation back to this (blocked) dispatcher and deadlock, leaving a windowless process behind.
+        // The time limit means a hung connection can't keep the process alive either.
+        var startup = _startup;
+        var services = _services;
+        var cleanup = Task.Run(async () =>
+        {
+            if (startup is not null)
+                await startup.DisposeAsync();
+            if (services is not null)
+                await services.DisposeAsync();
+        });
+        try
+        {
+            cleanup.Wait(ShutdownLimit);
+        }
+        catch (AggregateException)
+        {
+            // Exiting regardless; nothing useful to do with a failed dispose here.
+        }
+
         base.OnExit(e);
     }
 

@@ -20,7 +20,7 @@ public sealed record CheckGaps(string CheckId, string Name)
     public string? LastError { get; init; }
 }
 
-public static class BlindSpotRules
+public static class LongBlindSpotRules
 {
     /// <summary>A gap that lasts this long becomes a finding: it's not a blip any more.</summary>
     public static readonly TimeSpan FindingAfter = TimeSpan.FromDays(1);
@@ -70,7 +70,7 @@ public static class BlindSpotRules
                     $"The \"{check.Name}\" check has been failing for {Days(now - failing)}",
                     $"It hasn't run successfully since {failing.ToLocalTime():ddd d MMM HH:mm}, so the problems it looks for aren't being watched. Last error: {check.LastError ?? "none recorded"}")
                 {
-                    Evidence = [new EvidenceLink("Background checks on the Overview", "/")],
+                    Evidence = [new EvidenceLink("Blind spots", "blind-spots")],
                 });
             }
 
@@ -81,7 +81,7 @@ public static class BlindSpotRules
                     $"The \"{check.Name}\" check has been unable to look at it since {gap.FirstSeen.ToLocalTime():ddd d MMM HH:mm}: {gap.Reason} Until it can, no findings there doesn't mean all is well, and findings there aren't cleared.")
                 {
                     Explanation = gap.Explanation,
-                    Evidence = [new EvidenceLink("Background checks on the Overview", "/")],
+                    Evidence = [new EvidenceLink("Blind spots", "blind-spots")],
                 });
             }
         }
@@ -99,7 +99,7 @@ public sealed class BlindSpotHistory(DocumentStore store)
     public IReadOnlyList<CheckGaps> All() => store.All<CheckGaps>(Collection);
 
     public void Record(CheckRun run) =>
-        store.Set(Collection, run.CheckId, BlindSpotRules.Record(store.Get<CheckGaps>(Collection, run.CheckId), run));
+        store.Set(Collection, run.CheckId, LongBlindSpotRules.Record(store.Get<CheckGaps>(Collection, run.CheckId), run));
 }
 
 /// <summary>Raises blind spots and check failures that have lasted a day, so a check that silently can't see isn't mistaken for "all fine".</summary>
@@ -116,5 +116,5 @@ public sealed class LongBlindSpotCheck(BlindSpotHistory history) : IMonitorTask
     public TimeSpan Interval => TimeSpan.FromHours(1);
 
     public Task<MonitorResult> RunAsync(MonitorContext context, CancellationToken cancellationToken) =>
-        Task.FromResult(new MonitorResult(BlindSpotRules.LongLasting(history.All(), context.Now, Id), []));
+        Task.FromResult(new MonitorResult(LongBlindSpotRules.LongLasting(history.All(), context.Now, Id), []));
 }

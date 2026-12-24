@@ -306,6 +306,7 @@ public sealed class MonitoringFallbackTests : IDisposable
 
         Assert.True(KubernetesService.SawNothing(refused));
         Assert.False(KubernetesService.SawNothing(refused with { Pods = [Pod("a")] }));
+        Assert.True(KubernetesService.SawNothing(Snapshot() with { AllRefused = new Explanation("test.no-access", "Not allowed", "Every namespace refused", []) }));
         Assert.False(KubernetesService.SawNothing(Snapshot())); // an empty cluster, read fine
     }
 

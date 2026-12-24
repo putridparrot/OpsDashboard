@@ -24,6 +24,12 @@ internal static partial class AppInsightsMap
 
     private static string Minutes(TimeSpan window) => $"{Math.Max(1, (int)window.TotalMinutes)}m";
 
+    /// <summary>Telemetry with no cloud_RoleName is still traffic: it's shown under <see cref="ServiceIdentity.NoName"/> rather than dropped.</summary>
+    public static string RoleName(string? role) => string.IsNullOrEmpty(role) ? ServiceIdentity.NoName : role;
+
+    /// <summary>The cloud_RoleName to filter on for a service on the map.</summary>
+    public static string RoleLiteral(string service) => ResourceGraph.Literal(service == ServiceIdentity.NoName ? "" : service);
+
     public static string ServicesQuery(TimeSpan window) => $"""
         let w = {Minutes(window)};
         requests
@@ -50,7 +56,7 @@ internal static partial class AppInsightsMap
 
     public static string OperationsQuery(string role, TimeSpan window) => $"""
         requests
-        | where timestamp > ago({Minutes(window)}) and cloud_RoleName == {ResourceGraph.Literal(role)}
+        | where timestamp > ago({Minutes(window)}) and cloud_RoleName == {RoleLiteral(role)}
         | summarize requests = count(), failures = countif(success == false), p95 = percentile(duration, 95),
             codes = make_set_if(resultCode, success == false, 5), sampleFailure = take_anyif(operation_Id, success == false) by name
         | order by failures desc, requests desc
@@ -59,11 +65,53 @@ internal static partial class AppInsightsMap
 
     public static string ExceptionsQuery(string role, TimeSpan window) => $"""
         exceptions
-        | where timestamp > ago({Minutes(window)}) and cloud_RoleName == {ResourceGraph.Literal(role)}
+        | where timestamp > ago({Minutes(window)}) and cloud_RoleName == {RoleLiteral(role)}
         | summarize count = count(), sampleOperation = take_any(operation_Id) by type, outerMessage
         | order by count desc
         | take 10
         """.Replace("\r", "");
+
+    /// <summary>The machines, pods or instances sending the service's telemetry, with their SDK and app versions.</summary>
+    public static string InstancesQuery(string role, TimeSpan window) => $"""
+        union isfuzzy=true requests, dependencies, traces, exceptions
+        | where timestamp > ago({Minutes(window)}) and cloud_RoleName == {RoleLiteral(role)}
+        | summarize items = count(), lastSeen = max(timestamp), versions = make_set(application_Version, 3), sdks = make_set(sdkVersion, 3) by cloud_RoleInstance
+        | top 10 by items desc
+        """.Replace("\r", "");
+
+    /// <summary>The host names the service is called on: localhost means someone's own machine.</summary>
+    public static string HostsQuery(string role, TimeSpan window) => $"""
+        requests
+        | where timestamp > ago({Minutes(window)}) and cloud_RoleName == {RoleLiteral(role)}
+        | extend host = tostring(parse_url(url).Host)
+        | where isnotempty(host)
+        | summarize requests = count() by host
+        | top 10 by requests desc
+        """.Replace("\r", "");
+
+    /// <summary>Telling custom properties (Kubernetes, host, process, OpenTelemetry resource…) for a service with no proper name.</summary>
+    public static string CluesQuery(string role, TimeSpan window) => $"""
+        union isfuzzy=true requests, dependencies, traces
+        | where timestamp > ago({Minutes(window)}) and cloud_RoleName == {RoleLiteral(role)}
+        | take 2000
+        | mv-expand key = bag_keys(customDimensions) to typeof(string)
+        | where key matches regex @"(?i)(k8s|kubernetes|pod|namespace|container|host|machine|process|service\.|deployment|assembly|application|entry|executable|cloud\.|telemetry\.sdk|os\.)"
+        | summarize values = strcat_array(make_set(tostring(customDimensions[key]), 5), ", ") by key
+        | order by key asc
+        | take 30
+        """.Replace("\r", "");
+
+    public static ServiceIdentity Identity(Rows instances, Rows hosts, Rows clues) => new(
+        instances.Select(r => new ServiceInstance(r.GetValueOrDefault("cloud_RoleInstance") ?? "", Long(r, "items"),
+                DateTimeOffset.TryParse(r.GetValueOrDefault("lastSeen"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var last) ? last : null)
+            {
+                Versions = List(r.GetValueOrDefault("versions")),
+                Sdks = List(r.GetValueOrDefault("sdks")),
+            })
+            .OrderByDescending(i => i.Items)
+            .ToList(),
+        hosts.Select(r => (r.GetValueOrDefault("host") ?? "", Long(r, "requests"))).Where(h => h.Item1.Length > 0).OrderByDescending(h => h.Item2).ToList(),
+        clues.Select(r => (r.GetValueOrDefault("key") ?? "", r.GetValueOrDefault("values") ?? "")).Where(c => c.Item1.Length > 0).DistinctBy(c => c.Item1).ToList());
 
     /// <param name="sites">App Service / Function App names → kind, to say where services run.</param>
     /// <param name="siteIds">App Service / Function App names → resource ids, for portal links.</param>
@@ -71,7 +119,7 @@ internal static partial class AppInsightsMap
         IReadOnlyDictionary<string, string>? siteIds = null)
     {
         var nodes = new Dictionary<string, ServiceNode>(StringComparer.OrdinalIgnoreCase);
-        foreach (var role in services.Where(r => !string.IsNullOrEmpty(r.GetValueOrDefault("role"))).GroupBy(r => r["role"]!, StringComparer.OrdinalIgnoreCase))
+        foreach (var role in services.Where(r => r.ContainsKey("role")).GroupBy(r => RoleName(r["role"]), StringComparer.OrdinalIgnoreCase))
         {
             var now = role.FirstOrDefault(r => r.GetValueOrDefault("window") == "now");
             var before = role.FirstOrDefault(r => r.GetValueOrDefault("window") == "before");
@@ -89,10 +137,10 @@ internal static partial class AppInsightsMap
         var edges = new Dictionary<string, ServiceEdge>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in calls)
         {
-            var source = row.GetValueOrDefault("source");
+            var source = RoleName(row.GetValueOrDefault("source"));
             var type = row.GetValueOrDefault("type") ?? "";
             var target = row.GetValueOrDefault("target") ?? "";
-            if (string.IsNullOrEmpty(source) || type.Equals("InProc", StringComparison.OrdinalIgnoreCase))
+            if (type.Equals("InProc", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             if (!nodes.ContainsKey(source))

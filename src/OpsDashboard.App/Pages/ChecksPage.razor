@@ -1,0 +1,91 @@
+@page "/checks"
+@implements IDisposable
+@inject MonitorScheduler Scheduler
+@inject TimeProvider Time
+
+<PageHeader Title="Background checks" Description="The checks that run on a schedule while the app is open, and how their last runs went.">
+    <WhatItShows>
+        <p>Each check, how often it runs, when it last ran, how long it took, what it found, and why it failed if it did.
+            Their findings are on <a href="findings">Findings</a>; what they couldn't see is on <a href="blind-spots">Blind spots</a>.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Checks run one at a time, each when it's due, only while the app is open. A failed run leaves its existing
+            findings as they were: a failure proves nothing either way.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <p>Open a failed run's "Why?" for the command that shows the same problem.</p>
+    </SeeItYourself>
+</PageHeader>
+
+<table class="od-table">
+    <thead>
+        <tr><th>Check</th><th>Every</th><th>Last run</th><th>Took</th><th>Result</th><th></th></tr>
+    </thead>
+    <tbody>
+        @foreach (var task in Scheduler.Tasks)
+        {
+            var run = _runs.GetValueOrDefault(task.Id);
+            <tr>
+                <td>@task.Name <div class="od-muted od-small">@task.Description</div></td>
+                <td class="od-muted">@Every(task.Interval)</td>
+                <td class="od-muted">@(run is null ? "Not yet" : TimeText.Ago(run.StartedAt, Time.GetUtcNow()))</td>
+                <td class="od-muted">@(run is null ? "" : $"{run.Duration.TotalSeconds:0.#} s")</td>
+                <td>
+                    @if (run is null)
+                    {
+                        <span class="od-muted">Waiting</span>
+                    }
+                    else if (!run.Succeeded)
+                    {
+                        <span class="od-bad">Failed</span>
+                        <WhyPanel Explanation="run.Explanation" />
+                    }
+                    else
+                    {
+                        <span class="od-good">OK</span>
+                        <span class="od-muted od-small">@run.FindingCount problem(s)@(run.BlindSpots.Count > 0 ? $", couldn't see {run.BlindSpots.Count} thing(s)" : "")</span>
+                    }
+                </td>
+                <td>
+                    <FluentButton Appearance="Appearance.Lightweight" Disabled="_running.Contains(task.Id)" OnClick="() => RunNowAsync(task.Id)">Run now</FluentButton>
+                    <ProgressLine Show="_running.Contains(task.Id)" />
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@code {
+    private Dictionary<string, CheckRun> _runs = [];
+    private readonly HashSet<string> _running = [];
+
+    protected override void OnInitialized()
+    {
+        _runs = Scheduler.LatestRuns().ToDictionary(r => r.CheckId);
+        Scheduler.Changed += OnChanged;
+    }
+
+    private async Task RunNowAsync(string checkId)
+    {
+        _running.Add(checkId);
+        try
+        {
+            await Task.Run(() => Scheduler.RunNowAsync(checkId, CancellationToken.None));
+        }
+        finally
+        {
+            _running.Remove(checkId);
+        }
+    }
+
+    private static string Every(TimeSpan interval) =>
+        interval.TotalMinutes < 60 ? $"{interval.TotalMinutes:0} min" : $"{interval.TotalHours:0.#} h";
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        _runs = Scheduler.LatestRuns().ToDictionary(r => r.CheckId);
+        StateHasChanged();
+    });
+
+    public void Dispose() => Scheduler.Changed -= OnChanged;
+}

@@ -78,12 +78,6 @@ public sealed class EventArchive
             .ToList();
     }
 
-    /// <summary>Deployments scaling their ReplicaSets (rollouts and scaling) in these clusters, in the range.</summary>
-    public IReadOnlyList<ArchivedEvent> Scaling(IReadOnlyCollection<string> clusterKeys, DateTimeOffset from, DateTimeOffset to) =>
-        Read("SELECT json FROM k8s_events WHERE last_seen >= $from AND json LIKE '%ScalingReplicaSet%' ORDER BY last_seen", ("$from", Stamp(from)))
-            .Where(e => clusterKeys.Contains(e.Cluster) && e.Reason == "ScalingReplicaSet" && (e.FirstSeen ?? e.LastSeen) <= to)
-            .ToList();
-
     public IReadOnlyList<ArchivedEvent> Recent(IReadOnlyCollection<string> clusterKeys, DateTimeOffset since, int max = 2000) =>
         Read("SELECT json FROM k8s_events WHERE last_seen >= $since ORDER BY last_seen DESC LIMIT $max", ("$since", Stamp(since)), ("$max", max))
             .Where(e => clusterKeys.Contains(e.Cluster))

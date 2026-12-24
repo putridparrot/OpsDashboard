@@ -75,11 +75,11 @@ public sealed class TelemetryServiceTests : IDisposable
 
     public void Dispose() => _db.Dispose();
 
-    private sealed class Changes(params ChangeEvent[] changes) : IChangeSource
+    private sealed class Changes(params ChangeEvent[] changes) : IChangeFeed
     {
         public string Name => "Changes";
 
-        public Task<ProviderResult<IReadOnlyList<ChangeEvent>>> GetChangesAsync(ChangeQuery query, CancellationToken cancellationToken) =>
+        public Task<ProviderResult<IReadOnlyList<ChangeEvent>>> ListChangesAsync(EnvironmentDefinition environment, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken) =>
             Task.FromResult(new ProviderResult<IReadOnlyList<ChangeEvent>>(changes, []));
     }
 
@@ -96,11 +96,14 @@ public sealed class TelemetryServiceTests : IDisposable
         }
     }
 
+    private SettingsService Settings { get; set; } = null!;
+
     private ServiceCatalogService Catalog { get; set; } = null!;
 
-    private TelemetryService Service(IEnumerable<ITelemetryProvider> providers, IEnumerable<IChangeSource>? changes = null, IEnumerable<IInvestigationContributor>? contributors = null)
+    private TelemetryService Service(IEnumerable<ITelemetryProvider> providers, IEnumerable<IChangeFeed>? changes = null, IEnumerable<IInvestigationContributor>? contributors = null)
     {
-        Catalog = new ServiceCatalogService(new SettingsService(new SettingsStore(_db)));
+        Settings = new SettingsService(new SettingsStore(_db));
+        Catalog = new ServiceCatalogService(Settings);
         return new TelemetryService(providers, new ChangeService(changes ?? [], Explanations), contributors ?? [], Catalog,
             new DocumentStore(_db), Explanations, new ManualTime(T0));
     }
@@ -175,8 +178,8 @@ public sealed class TelemetryServiceTests : IDisposable
         var kube = new Evidence(_ => [new InvestigationEvidence(Severity.Error, "Pod payments-7d9f8c6b5-a1 was OOMKilled")]);
         var service = Service(
             [new FakeTelemetry("fake") { Calls = () => [request], Spread = () => new BlastRadius("POST /pay returning 502", 40, 30, 12, 60, T0.AddHours(-2)) }],
-            [new Changes(new ChangeEvent(T0.AddHours(-1), "payments config changed", ChangeKind.Configuration, "Changes"),
-                new ChangeEvent(T0.AddHours(-9), "too early", ChangeKind.Configuration, "Changes"))],
+            [new Changes(new ChangeEvent(T0.AddHours(-1), ChangeKind.Configuration, "payments config changed", "Changes"),
+                new ChangeEvent(T0.AddHours(-9), ChangeKind.Configuration, "too early", "Changes"))],
             [kube, new Evidence(_ => throw new TimeoutException("slow"), "Broken")]);
 
         var report = await service.InvestigateAsync(Env("prod", Scope("s1")), "op1", null, CancellationToken.None);
@@ -215,7 +218,8 @@ public sealed class TelemetryServiceTests : IDisposable
             new FakeTelemetry("other") { Slo = _ => new Dictionary<string, SloWindows> { ["ORDERS"] = windows } },
         ]);
         Catalog.Save(new ServiceInfo { Name = "orders", Aliases = ["orders-api"], Target = new ServiceTarget { AvailabilityPercent = 99.5 } });
-        Catalog.Save(new ServiceInfo { Name = "noise", Hidden = true, Target = new ServiceTarget { AvailabilityPercent = 99 } });
+        Catalog.Save(new ServiceInfo { Name = "noise", Target = new ServiceTarget { AvailabilityPercent = 99 } });
+        Settings.Update(s => s.HiddenServices.Add("noise"));
         Catalog.Save(new ServiceInfo { Name = "untargeted" });
 
         var result = await service.GetSloAsync(Env("prod", Scope("s1"), Scope("s2", "other")), CancellationToken.None);

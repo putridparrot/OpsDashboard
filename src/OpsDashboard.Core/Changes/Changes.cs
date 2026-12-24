@@ -1,109 +1,60 @@
 using OpsDashboard.Core.Explanations;
 using OpsDashboard.Core.Model;
 using OpsDashboard.Core.Providers;
+using OpsDashboard.Core.Timeline;
 
 namespace OpsDashboard.Core.Changes;
-
-public enum ChangeKind
-{
-    Other = 0,
-
-    /// <summary>A new version of an app (a release, a deployment slot swap).</summary>
-    Deployment,
-
-    /// <summary>A Kubernetes rollout or Helm upgrade.</summary>
-    Rollout,
-
-    /// <summary>A cloud resource created, deleted or reconfigured.</summary>
-    Infrastructure,
-
-    /// <summary>A setting, feature flag or secret added or updated (never its value).</summary>
-    Configuration,
-
-    /// <summary>A provider incident, maintenance or advisory.</summary>
-    ProviderEvent,
-}
-
-/// <summary>Something that changed, which may explain a problem that started after it.</summary>
-public sealed record ChangeEvent(DateTimeOffset At, string Title, ChangeKind Kind, string Source)
-{
-    public string? Detail { get; init; }
-
-    /// <summary>Who made it, when known.</summary>
-    public string? Actor { get; init; }
-
-    public string? Provider { get; init; }
-
-    public string? EnvironmentName { get; init; }
-
-    public string? ResourceId { get; init; }
-
-    /// <summary>External link, e.g. the provider's portal or a pipeline run.</summary>
-    public string? Url { get; init; }
-
-    /// <summary>In-app link to see more.</summary>
-    public string? Href { get; init; }
-}
 
 /// <summary>Changes in these environments, in this time range.</summary>
 public sealed record ChangeQuery(IReadOnlyList<EnvironmentDefinition> Environments, DateTimeOffset From, DateTimeOffset To);
 
-/// <summary>
-/// Implemented by plugins that know about changes (resource changes, deployments, rollouts, configuration). The
-/// Timeline, "What changed?" on findings and Investigate show these. Read-only.
-/// </summary>
-public interface IChangeSource
-{
-    string Name { get; }
-
-    /// <summary>It reports deployments or rollouts, so charts ask it for markers; the others aren't asked.</summary>
-    bool ReportsDeployments => false;
-
-    Task<ProviderResult<IReadOnlyList<ChangeEvent>>> GetChangesAsync(ChangeQuery query, CancellationToken cancellationToken);
-}
-
 public sealed record ChangeList(IReadOnlyList<ChangeEvent> Changes, IReadOnlyList<BlindSpot> BlindSpots);
 
-/// <summary>Asks every change source at once; a source that fails becomes a blind spot rather than failing the rest.</summary>
-public sealed class ChangeService(IEnumerable<IChangeSource> sources, ExplanationEngine explanations)
+/// <summary>
+/// What changed, for "What changed?" on findings, Investigate, the digest and chart markers: the Timeline's feeds without its signs of
+/// trouble (alerts, findings). A feed that fails becomes a blind spot rather than failing the rest.
+/// </summary>
+public sealed class ChangeService(IEnumerable<IChangeFeed> feeds, ExplanationEngine explanations)
 {
-    private readonly IReadOnlyList<IChangeSource> _sources = sources.ToList();
+    private readonly IReadOnlyList<IChangeFeed> _feeds = feeds.Where(f => f.ReportsChanges).ToList();
 
-    public bool HasSources => _sources.Count > 0;
+    public bool HasSources => _feeds.Count > 0;
 
-    public IReadOnlyList<string> SourceNames => _sources.Select(s => s.Name).ToList();
+    public IReadOnlyList<string> SourceNames => _feeds.Select(s => s.Name).ToList();
 
-    public Task<ChangeList> GetAsync(ChangeQuery query, CancellationToken cancellationToken) => GetAsync(_sources, query, cancellationToken);
+    public Task<ChangeList> GetAsync(ChangeQuery query, CancellationToken cancellationToken) => GetAsync(_feeds, query, cancellationToken);
 
-    /// <summary>Only deployments and rollouts, from the sources that report them (to mark on charts).</summary>
+    /// <summary>Only deployments and rollouts, from the feeds that report them (to mark on charts).</summary>
     public async Task<ChangeList> DeploymentsAsync(ChangeQuery query, CancellationToken cancellationToken)
     {
-        var list = await GetAsync(_sources.Where(s => s.ReportsDeployments), query, cancellationToken);
-        return list with { Changes = list.Changes.Where(c => c.Kind is ChangeKind.Deployment or ChangeKind.Rollout).ToList() };
+        var list = await GetAsync(_feeds.Where(s => s.ReportsDeployments), query, cancellationToken);
+        return list with { Changes = list.Changes.Where(c => c.Kind == ChangeKind.Deployment).ToList() };
     }
 
-    private async Task<ChangeList> GetAsync(IEnumerable<IChangeSource> sources, ChangeQuery query, CancellationToken cancellationToken)
+    private async Task<ChangeList> GetAsync(IEnumerable<IChangeFeed> feeds, ChangeQuery query, CancellationToken cancellationToken)
     {
-        var results = await Task.WhenAll(sources.Select
-(async source =>
+        var (events, blindSpots) = await ReadAsync(feeds, explanations, query.Environments, query.From, query.To, cancellationToken);
+        return new ChangeList(TimelineRules.Merge(events).OrderByDescending(c => c.At).ToList(), blindSpots);
+    }
+
+    /// <summary>Asks every feed about every environment at once; events outside the range are left out.</summary>
+    internal static async Task<(IReadOnlyList<ChangeEvent> Events, IReadOnlyList<BlindSpot> BlindSpots)> ReadAsync(IEnumerable<IChangeFeed> feeds, ExplanationEngine explanations,
+        IReadOnlyList<EnvironmentDefinition> environments, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken)
+    {
+        var results = await Task.WhenAll(feeds.SelectMany(feed => environments.Select(async env =>
         {
             try
             {
-                var result = await source.GetChangesAsync(query, cancellationToken);
-                return (result.Value, result.BlindSpots);
+                var result = await feed.ListChangesAsync(env, from, to, cancellationToken);
+                return (Events: result.Value.Select(e => e with { EnvironmentName = env.Name }).ToList(), result.BlindSpots);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                var why = explanations.Explain(ex, $"Reading {source.Name}");
-                return ((IReadOnlyList<ChangeEvent>)[], (IReadOnlyList<BlindSpot>)[new BlindSpot(source.Name, "changes", why.Summary, why)]);
+                var why = explanations.Explain(ex, $"Reading {feed.Name}");
+                return (Events: new List<ChangeEvent>(), BlindSpots: (IReadOnlyList<BlindSpot>)[new BlindSpot(feed.Name, $"{env.Name} changes", why.Summary, why)]);
             }
-        }));
-
-        var changes = results.SelectMany(r => r.Item1)
-            .Where(c => c.At >= query.From && c.At <= query.To)
-            .OrderByDescending(c => c.At)
-            .ToList();
-        return new ChangeList(changes, results.SelectMany(r => r.Item2).ToList());
+        })));
+        return (results.SelectMany(r => r.Events).Where(e => e.At >= from && e.At <= to).ToList(), results.SelectMany(r => r.BlindSpots).ToList());
     }
 
     /// <summary>What changed in the hours before a problem was first seen ("What changed?" on a finding).</summary>

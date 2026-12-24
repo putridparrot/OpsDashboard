@@ -1,0 +1,45 @@
+@* Redis caches, or SignalR services, with problems, from the background check's latest read. *@
+@inject ManagedServicesService Managed
+@inject TimeProvider Time
+
+@{
+    var redis = !SignalR;
+    var rows = redis
+        ? Managed.LatestCaches is { } c ? (c.Items.Select(v => (v.Cache.Id, v.Cache.Name, v.Cache.EnvironmentName, v.Problems)).ToList(), (DateTimeOffset?)c.At) : (null, null)
+        : Managed.LatestRealtime is { } r ? (r.Items.Select(v => (v.Service.Id, v.Service.Name, v.Service.EnvironmentName, v.Problems)).ToList(), (DateTimeOffset?)r.At) : (null, null);
+    var pagePath = redis ? "redis" : "signalr";
+}
+@if (rows.Item1 is not { } items)
+{
+    <p class="od-muted">Not read yet: it fills in after the Caches and real-time check's first run.</p>
+}
+else
+{
+    var unwell = items.Where(i => i.Problems.Any(p => p.Severity >= Severity.Warning)).OrderByDescending(i => i.Problems.Max(p => p.Severity)).ToList();
+    @if (unwell.Count == 0)
+    {
+        <p class="od-good">All @items.Count @(redis ? "caches" : "SignalR services") look fine.</p>
+    }
+    else
+    {
+        <ul class="od-list">
+            @foreach (var (id, name, env, problems) in unwell.Take(6))
+            {
+                var worst = problems.MaxBy(p => p.Severity)!;
+                <li>
+                    <SeverityBadge Severity="worst.Severity" />
+                    <a href="@($"{pagePath}?select={Uri.EscapeDataString(id)}")">@name</a>
+                    <span class="od-muted od-small">@worst.Title@(problems.Count > 1 ? $" (+{problems.Count - 1})" : "") · @env</span>
+                </li>
+            }
+        </ul>
+    }
+    <p class="od-muted od-small">Read @TimeText.Ago(rows.Item2!.Value, Time.GetUtcNow())</p>
+}
+
+@code {
+    [Parameter] public string? Key { get; set; }
+
+    /// <summary>SignalR services rather than Redis caches.</summary>
+    [Parameter] public bool SignalR { get; set; }
+}

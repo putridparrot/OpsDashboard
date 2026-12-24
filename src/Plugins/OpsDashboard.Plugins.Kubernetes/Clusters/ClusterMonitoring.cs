@@ -31,7 +31,7 @@ public sealed class ClusterMonitoring(IEnumerable<IClusterMonitoringProvider> pr
     public async Task<ClusterSnapshot> SnapshotAsync(KubernetesCluster cluster, CancellationToken cancellationToken)
     {
         var data = await Require(cluster).ReadAsync(cluster, cancellationToken);
-        return MonitoringMapper.Map(cluster, data, NamespaceScope.For(Options.Namespaces.GetValueOrDefault(ClusterKeys.Of(cluster))), time.GetUtcNow());
+        return MonitoringMapper.Map(cluster, data, NamespaceScope.For(WatchedNamespaces.For(settings, cluster)), time.GetUtcNow());
     }
 
     public Task<IReadOnlyList<MonitoredLogLine>> LastLogsAsync(KubernetesCluster cluster, string ns, string pod, int maxLines, CancellationToken cancellationToken) =>

@@ -7,8 +7,8 @@ using OpsDashboard.Core.Plugins;
 namespace OpsDashboard.Plugins.Health;
 
 /// <summary>
-/// Things that fail quietly: secrets and certificates that expire, message queues that back up or dead-letter, background
-/// jobs that fail or stop, and the cloud's own alerts. Cloud-neutral: it reads whatever the cloud plugins provide.
+/// Things that fail quietly: secrets and certificates that expire, message queues that back up or dead-letter, and background
+/// jobs that fail or stop. Cloud-neutral: it reads whatever the cloud plugins provide.
 /// </summary>
 public sealed class HealthPlugin : IOpsPlugin
 {
@@ -20,14 +20,13 @@ public sealed class HealthPlugin : IOpsPlugin
 
     public string Description =>
         "Expiring secrets, certificates and credentials (dates only, never values), message queue backlogs and dead letters (counts only, " +
-        "never messages), background job runs, and the cloud's own monitoring alerts. Read-only.";
+        "never messages) and background job runs. Read-only.";
 
     public IReadOnlyList<NavItem> NavItems { get; } =
     [
         new("Expiring soon", "expiry", "CalendarError", 49),
         new("Message queues", "messaging", "MailInbox", 50),
         new("Background jobs", "jobs", "ArrowRepeatAll", 51),
-        new("Alerts", "alerts", "Alert", 52),
     ];
 
     public void ConfigureServices(IServiceCollection services)
@@ -35,11 +34,9 @@ public sealed class HealthPlugin : IOpsPlugin
         services.AddSingleton<ExpiryService>();
         services.AddSingleton<MessagingService>();
         services.AddSingleton<PipelineService>();
-        services.AddSingleton<AlertService>();
         services.AddSingleton<IMonitorTask, ExpiryCheck>();
         services.AddSingleton<IMonitorTask, MessagingCheck>();
         services.AddSingleton<IMonitorTask, BackgroundJobCheck>();
-        services.AddSingleton<IMonitorTask, AlertCheck>();
         services.AddSingleton<Core.Signals.ISignalSource, MessagingSignals>();
         services.AddSingleton<IDigestContributor, ExpiryDigest>();
         services.AddSingleton<IDigestContributor, JobsDigest>();
@@ -70,9 +67,6 @@ public sealed class HealthSettings
 
     /// <summary>How far back job runs are read.</summary>
     public int JobLookbackHours { get; set; } = 72;
-
-    /// <summary>How far back alerts are read (the cloud may keep fewer).</summary>
-    public int AlertDays { get; set; } = 7;
 
     public MessagingThresholds Thresholds() => new()
     {

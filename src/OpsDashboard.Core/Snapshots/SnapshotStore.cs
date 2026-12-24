@@ -1,6 +1,5 @@
 using System.IO.Compression;
 using System.Text.Json;
-using OpsDashboard.Core.Changes;
 using OpsDashboard.Core.Model;
 using OpsDashboard.Core.Providers;
 using OpsDashboard.Core.Storage;
@@ -62,19 +61,19 @@ public sealed class SnapshotStore
 /// Snapshot differences for the Timeline and "What changed?": one entry per snapshot that found any, so it doesn't repeat every
 /// change the cloud's own change history already lists. Reads only what's stored here.
 /// </summary>
-public sealed class SnapshotChanges(SnapshotStore store) : IChangeSource
+public sealed class SnapshotChanges(SnapshotStore store) : IChangeFeed
 {
     public string Name => "Environment snapshots";
 
-    public Task<ProviderResult<IReadOnlyList<ChangeEvent>>> GetChangesAsync(ChangeQuery query, CancellationToken cancellationToken) =>
+    public Task<ProviderResult<IReadOnlyList<ChangeEvent>>> ListChangesAsync(EnvironmentDefinition environment, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken) =>
         Task.FromResult(new ProviderResult<IReadOnlyList<ChangeEvent>>(
-            query.Environments.SelectMany(e => store.List(e.Id)
-                .Where(s => s.TakenAt >= query.From && s.TakenAt <= query.To && s.Changes is { Total: > 0 })
-                .Select(s => new ChangeEvent(s.TakenAt, $"{e.Name} resources: {s.Changes}", ChangeKind.Infrastructure, Name)
+            store.List(environment.Id)
+                .Where(s => s.TakenAt >= from && s.TakenAt <= to && s.Changes is { Total: > 0 })
+                .Select(s => new ChangeEvent(s.TakenAt, ChangeKind.Change, $"{environment.Name} resources: {s.Changes}", Name)
                 {
                     Detail = $"Some time since the snapshot of {s.Changes!.Since.ToLocalTime():ddd d MMM HH:mm}: {s.Changes.Examples}",
-                    EnvironmentName = e.Name,
-                    Href = $"environments?env={Uri.EscapeDataString(e.Name)}&to={s.Id}",
-                }))
+                    EnvironmentName = environment.Name,
+                    Href = $"environments?env={Uri.EscapeDataString(environment.Name)}&to={s.Id}",
+                })
                 .ToList(), []));
 }

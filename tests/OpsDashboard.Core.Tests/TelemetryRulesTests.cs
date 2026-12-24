@@ -1,7 +1,7 @@
 using OpsDashboard.Core.Catalog;
-using OpsDashboard.Core.Changes;
 using OpsDashboard.Core.Investigation;
 using OpsDashboard.Core.Model;
+using OpsDashboard.Core.Providers;
 using OpsDashboard.Core.Telemetry;
 
 namespace OpsDashboard.Core.Tests;
@@ -160,7 +160,7 @@ public class CallAnalyzerTests
         var sql = Dependency("d1", "r1", failed: true, ms: 30_050);
         var calls = new[] { Request(), sql, Exception("r1") };
         var spread = new BlastRadius("failed SQL: orders-db", 140, 120, 45, 150, T0.AddHours(-2));
-        var changes = new[] { new ChangeEvent(T0.AddHours(-3), "orders-db: sku changed", ChangeKind.Infrastructure, "test") { Actor = "jo@contoso.com" } };
+        var changes = new[] { new ChangeEvent(T0.AddHours(-3), ChangeKind.Change, "orders-db: sku changed", "test") { Actor = "jo@contoso.com" } };
 
         var (clues, root, summary) = CallAnalyzer.Analyze(calls, new Dictionary<string, CallBaseline>(), spread, changes);
 

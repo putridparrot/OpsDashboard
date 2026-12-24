@@ -12,12 +12,16 @@ public sealed class KubernetesCheck(KubernetesService kubernetes) : IMonitorTask
 
     public string Description => "Crash loops, OOM kills, unschedulable pods, image pulls, unready nodes, stuck rollouts, probes, autoscalers, cron jobs… in every cluster. Also keeps a local copy of cluster events.";
 
-    public TimeSpan Interval => TimeSpan.FromMinutes(2);
+    // Each read is dozens of API calls per cluster; every few minutes is plenty for findings.
+    public TimeSpan Interval => TimeSpan.FromMinutes(5);
+
+    /// <summary>A read the Kubernetes page did this recently is reused rather than repeated.</summary>
+    internal static readonly TimeSpan ReuseFor = TimeSpan.FromMinutes(2);
 
     public async Task<MonitorResult> RunAsync(MonitorContext context, CancellationToken cancellationToken)
     {
         var clusters = await kubernetes.ClustersAsync(context.Environments, cancellationToken, fresh: true);
-        var views = await Task.WhenAll(clusters.Clusters.Select(c => kubernetes.ClusterAsync(c, cancellationToken)));
+        var views = await Task.WhenAll(clusters.Clusters.Select(c => kubernetes.ClusterAsync(c, cancellationToken, ReuseFor)));
         kubernetes.PruneArchive();
 
         var findings = new List<FindingReport>();

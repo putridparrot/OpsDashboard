@@ -30,6 +30,15 @@ public sealed record ClusterSnapshot(KubernetesCluster Cluster, DateTimeOffset T
     /// <summary>Set when this came from the cloud's monitoring rather than the cluster's API.</summary>
     public MonitoredSource? Monitoring { get; init; }
 
+    /// <summary>
+    /// What wasn't read and why, when that's expected rather than a gap: namespaces you can't read that you didn't
+    /// name, or nodes with namespace-scoped access. Shown on the page, not raised as blind spots.
+    /// </summary>
+    public IReadOnlyList<string> Notes { get; init; } = [];
+
+    /// <summary>Set when the API refused every watched namespace: why.</summary>
+    public Explanation? AllRefused { get; init; }
+
     /// <summary>"kubectl --context … " for see-it-yourself commands.</summary>
     public string Kubectl(string args) => Commands.Kubectl(Cluster, args);
 }

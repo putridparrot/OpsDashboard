@@ -245,6 +245,7 @@ public sealed class ReleaseServiceTests : IDisposable
     private readonly FakeCi _ci = new();
     private readonly FakeHistory _history = new();
     private readonly EnvironmentDefinition _prod = Env("prod", Scope("s1"));
+    private readonly SettingsService _settings;
     private readonly ServiceCatalogService _catalog;
     private readonly ReleaseService _service;
 
@@ -252,7 +253,8 @@ public sealed class ReleaseServiceTests : IDisposable
     {
         var explanations = new ExplanationEngine(CommonRules.All);
         var documents = new DocumentStore(_db);
-        _catalog = new ServiceCatalogService(new SettingsService(new SettingsStore(_db)));
+        _settings = new SettingsService(new SettingsStore(_db));
+        _catalog = new ServiceCatalogService(_settings);
         _service = new ReleaseService(new TelemetryService([_telemetry], new ChangeService([], explanations), [], _catalog, documents, explanations, _time),
             [_ci], [_history], _catalog, documents, explanations, _time);
     }
@@ -325,7 +327,7 @@ public sealed class ReleaseServiceTests : IDisposable
     public async Task Services_without_a_version_are_named_and_hidden_ones_left_out()
     {
         _telemetry.Versions = () => [Seen("func", "", 72, 5), Seen("api", "1", 72, 5), Seen("noise", "1", 72, 5)];
-        _catalog.SetHidden("noise", true);
+        _settings.Update(s => s.HiddenServices.Add("noise"));
 
         await _service.CheckAsync([_prod], TestContext.Current.CancellationToken);
 
@@ -430,7 +432,7 @@ public sealed class ReleaseServiceTests : IDisposable
 
         Assert.Equal(["api 2 deployed (made things worse)", "func deployment failed"], markers.OrderByDescending(m => m.At).Select(m => m.Title));
         Assert.StartsWith("releases/", markers.Single(m => m.Source == "Releases").Href);
-        Assert.Empty((await new ReleaseChangeSource(new(_service)).GetChangesAsync(query with { To = T0.AddHours(-2) }, TestContext.Current.CancellationToken)).Value);
+        Assert.Empty((await new ReleaseChangeSource(new(_service)).ListChangesAsync(_prod, T0.AddHours(-3), T0.AddHours(-2), TestContext.Current.CancellationToken)).Value);
     }
 
     /// <summary>Releases are changes, and are spotted from telemetry, which looks up changes: that must not go round in circles.</summary>
@@ -443,14 +445,14 @@ public sealed class ReleaseServiceTests : IDisposable
 
         Assert.NotNull(services.GetRequiredService<TelemetryService>());
         Assert.Contains(services.GetServices<IMonitorTask>(), t => t is ReleaseWatchCheck);
-        Assert.Equal(["Deployment history", "Releases"], services.GetServices<IChangeSource>().Where(s => s.ReportsDeployments).Select(s => s.Name).Order());
+        Assert.Equal(["Deployment history", "Releases"], services.GetServices<IChangeFeed>().Where(s => s.ReportsDeployments).Select(s => s.Name).Order());
     }
 
-    private sealed class NotDeployments : IChangeSource
+    private sealed class NotDeployments : IChangeFeed
     {
         public string Name => "Slow audit log";
 
-        public Task<ProviderResult<IReadOnlyList<ChangeEvent>>> GetChangesAsync(ChangeQuery query, CancellationToken cancellationToken) =>
+        public Task<ProviderResult<IReadOnlyList<ChangeEvent>>> ListChangesAsync(EnvironmentDefinition environment, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("Not asked for chart markers.");
     }
 

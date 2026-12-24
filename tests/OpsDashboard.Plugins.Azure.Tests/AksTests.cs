@@ -20,18 +20,56 @@ public sealed class AksTests
     }
 
     [Fact]
+    public void Chosen_clusters_are_the_only_ones_queried()
+    {
+        var chosen = AzureScopes.Cluster($"/subscriptions/{Sub}/resourceGroups/rg-aks/providers/Microsoft.ContainerService/managedClusters/dev-aks");
+        var kql = ResourceGraph.BuildClusterQuery([AzureScopes.Subscription(Sub), chosen]);
+
+        Assert.Contains($"id in~ ('{chosen.Id}')", kql);
+        Assert.DoesNotContain($"subscriptionId =~ '{Sub}'", kql);
+        Assert.Equal("dev-aks", chosen.DisplayName);
+        Assert.Null(AzureScopes.SubscriptionIdOf(chosen));
+        Assert.True(new AzureScopeDiscovery(null!).GetParent(chosen)!.SameAs(AzureScopes.Subscription(Sub)));
+        Assert.Equal($"az aks show --ids {chosen.Id}", new AzureScopeDiscovery(null!).ShowScopeCommand(chosen));
+    }
+
+    [Fact]
+    public void Search_looks_for_groups_clusters_and_telemetry_by_name_safely()
+    {
+        var kql = AzureScopeDiscovery.SearchQuery(" it's-dev ", null);
+
+        Assert.Contains(@"name contains 'it\'s-dev'", kql);
+        Assert.Contains("resourcecontainers", kql);
+        Assert.Contains(ResourceGraph.ClusterType, kql);
+        Assert.Contains("microsoft.insights/components", kql);
+    }
+
+    [Fact]
+    public void Picking_a_cluster_by_name_means_only_picked_clusters()
+    {
+        var env = new EnvironmentDefinition { Scopes = [AzureScopes.Subscription(Sub)] };
+        Assert.False(env.PicksClusters);
+
+        env.Scopes.Add(new CloudScope("kubeconfig", ScopeKinds.KubeContext, "kind-local", "kind-local"));
+
+        Assert.True(env.PicksClusters);
+    }
+
+    [Fact]
     public void Cluster_rows_become_clusters_with_connection_facts()
     {
         const string json = $$"""
             [{"id":"/subscriptions/{{Sub}}/resourceGroups/rg-aks/providers/Microsoft.ContainerService/managedClusters/prod-aks",
               "name":"prod-aks","location":"uksouth","resourceGroup":"rg-aks","subscriptionId":"{{Sub}}","version":"1.33.2",
-              "fqdn":"prod-aks.hcp.uksouth.azmk8s.io","entraManaged":true,"azureRbac":true,"localAccountsDisabled":null,"powerState":"Running"}]
+              "fqdn":"prod-aks.hcp.uksouth.azmk8s.io","entraManaged":1,"azureRbac":true,"localAccountsDisabled":null,"powerState":"Running"}]
             """;
 
         var cluster = Assert.Single(ResourceGraph.ParseClusters(json));
 
         Assert.Equal(("prod-aks", "1.33.2", "prod-aks"), (cluster.Name, cluster.Version, cluster.Context));
+        // Resource Graph sends tobool() as 1/0; both forms must read as true.
         Assert.Equal("true", cluster.Properties["entraManaged"]);
+        Assert.Equal("true", cluster.Properties["azureRbac"]);
         Assert.Equal("false", cluster.Properties["localAccountsDisabled"]);
         Assert.Equal("Running", cluster.Properties["powerState"]);
         Assert.StartsWith($"az aks get-credentials --subscription {Sub} -g rg-aks -n prod-aks", cluster.GetCredentialsCommand);

@@ -7,6 +7,9 @@
 @inject TimeProvider Time
 
 <PageHeader Title="Azure status" Description="Outages, planned maintenance and advisories Azure reports for your subscriptions, and resources it reports as unhealthy." ShowEnvironments="true">
+    <Actions>
+        <PinToOverview Type=".Core.Plugins.CoreCardTypes.ProviderIssues" Title="Provider issues and maintenance" />
+    </Actions>
     <WhatItShows>
         <p>Azure Service Health events for the subscriptions in the selected environments: active service issues, planned
             maintenance, health and security advisories, and what was resolved in the last

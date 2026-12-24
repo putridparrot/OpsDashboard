@@ -5,10 +5,12 @@
 @inject ServiceMapService Services
 @inject OpsDashboard.Core.Plugins.PluginCatalog Plugins
 @inject ExplanationEngine Explanations
-@inject OpsDashboard.Core.Catalog.ServiceCatalogService Catalog
 @inject TimeProvider Time
 
 <PageHeader Title="Services" Description="How your services call each other and what they depend on, and how healthy each call is." ShowEnvironments="true">
+    <Actions>
+        <PinToOverview Type="@Cards.ServicesCards.Health" Title="Services that need a look" />
+    </Actions>
     <WhatItShows>
         <p>Every service that reports telemetry, the calls between them, and what they depend on (databases, storage, queues,
             caches, external APIs). Each service and call is marked healthy, degraded, failing or silent by comparing the
@@ -16,16 +18,19 @@
     </WhatItShows>
     <HowItWorks>
         <p>Each cloud plugin builds its part of the map from application telemetry; parts from different subscriptions or clouds
-            are merged by service name. On Azure: requests and dependencies from every Application Insights resource in the
-            environments. A call is matched to the service it reached by Application Insights' correlation ids, or else by host
+            are merged by service name. On Azure: requests and dependencies from the Application Insights resources added to
+            the environment as telemetry sources (Settings), or, if it has none, every one in its subscriptions and resource
+            groups. A call is matched to the service it reached by Application Insights' correlation ids, or else by host
             name. App Service and Function apps are recognised from Resource Graph, Kubernetes services from their pod names.</p>
         <p><strong>Failing</strong>: at least @ServiceRules.MinimumFailures failures and @ServiceRules.Percent(ServiceRules.FailingRate) or more.
             <strong>Degraded</strong>: @ServiceRules.Percent(ServiceRules.DegradedRate) or more failing, or p95 over @ServiceRules.Duration(ServiceRules.SlowP95Ms),
-            or p95 at least @ServiceRules.SlowdownFactor× the previous window's. <strong>Silent</strong>: traffic before, none now.
+            or p95 at least @ServiceRules.SlowdownFactor× the previous window's. <strong>Silent</strong>: at least
+            @ServiceRules.MinimumTrafficForSilent requests before, none now (a handful stopping is normal).
             The background "Services" check raises failing and silent services and failing or degraded calls as findings.</p>
         <p>Click a service to record <strong>who owns it</strong> (owner, team, on-call, repository, runbook, links). Those details
-            are kept with your settings and exported with them. <strong>Hide</strong> marks known noise, e.g. a developer's machine
-            reporting to a shared environment: it's left off the map and out of findings until you show it again.</p>
+            are kept with your settings and exported with them.</p>
+        <p>Services you hide as noise (from a service's panel) are left off the map and out of that check, and off issues, releases and targets; the list is kept
+            in this app's settings only. Picking a line highlights the whole route through it.</p>
     </HowItWorks>
     <SeeItYourself>
         @foreach (var command in Shown?.Commands ?? [])
@@ -50,35 +55,31 @@
         </select>
     </label>
     <span class="od-muted od-small">compared with the @(Windows.First(w => w.Minutes == _state.WindowMinutes).Label.ToLowerInvariant()) before</span>
-    <FluentCheckbox Value="_state.Sample" ValueChanged="SampleChanged" Label="Show sample data" />
-    @if (HiddenCount > 0)
+    @if (Services.HiddenServices.Count > 0)
     {
-        <FluentCheckbox @bind-Value="_state.ShowHidden" Label="@($"Show hidden services ({HiddenCount})")" />
+        <FluentCheckbox Value="_state.ShowHidden" ValueChanged="ShowHiddenChanged" Label="@($"Show hidden ({Services.HiddenServices.Count})")"
+                        title="Services you hid as noise. They're also left out of the background Services check." />
     }
+    <span class="od-zoom">
+        <FluentButton Appearance="Appearance.Stealth" Title="Zoom out" IconStart="@(new Icons.Regular.Size16.ZoomOut())" OnClick="() => Zoom(-1)" Disabled="_state.Zoom <= ZoomSteps[0]" />
+        <FluentButton Appearance="Appearance.Stealth" Title="Back to 100%" OnClick="() => _state.Zoom = 1">@($"{_state.Zoom:P0}")</FluentButton>
+        <FluentButton Appearance="Appearance.Stealth" Title="Zoom in" IconStart="@(new Icons.Regular.Size16.ZoomIn())" OnClick="() => Zoom(1)" Disabled="_state.Zoom >= ZoomSteps[^1]" />
+    </span>
 </div>
 
-@if (!_state.Sample)
-{
-    <RefreshBar Data="_data" PageKey="services" OnRefresh="RefreshAsync" />
-    <BlindSpotList Items="_data.BlindSpots" />
-}
-else
-{
-    <FluentMessageBar Intent="MessageIntent.Info" AllowDismiss="false" Title="Sample data">
-        This is a made-up shop, to show how the map works. These are not your services.
-    </FluentMessageBar>
-}
+<RefreshBar Data="_data" PageKey="services" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="_data.BlindSpots" />
 
 @if (Shown is { } result)
 {
-    var map = Visible(result.Map);
+    var map = result.Map;
     var services = map.Nodes.Where(n => n.Kind == ServiceKind.Service).Select(n => ServiceRules.Judge(n).Health).ToList();
 
     @if (map.Nodes.Count == 0)
     {
         <FluentMessageBar Intent="MessageIntent.Info" AllowDismiss="false" Title="No services in this window">
             No requests or calls were recorded in the selected environments in the last @(Windows.First(w => w.Minutes == _state.WindowMinutes).Label.ToLowerInvariant()).
-            Try a longer window, check the telemetry sources below, or tick <em>Show sample data</em> to see how the map looks.
+            Try a longer window, or check the telemetry sources below.
         </FluentMessageBar>
     }
     else
@@ -96,10 +97,37 @@ else
             <span class="od-muted">Thicker lines carry more calls. Click a service or a line for details.</span>
         </div>
 
-        <ServiceGraph Map="map" Selected="@_selected" OnSelect="Select" />
+        <ServiceGraph Map="map" Selected="@_selected" OnSelect="Select" Zoom="_state.Zoom" />
+
+        <details class="od-reproduce" open="@(map.Nodes.Count(n => n.Kind == ServiceKind.Service) > 12)">
+            <summary>All services (@map.Nodes.Count(n => n.Kind == ServiceKind.Service)), worst first</summary>
+            <table class="od-table">
+                <thead><tr><th>Service</th><th>Health</th><th>Rate</th><th>Failed</th><th>p95</th><th>Runs on</th><th>Environment</th></tr></thead>
+                <tbody>
+                    @foreach (var (node, verdict) in map.Nodes.Where(n => n.Kind == ServiceKind.Service)
+                                 .Select(n => (n, ServiceRules.Judge(n)))
+                                 .OrderBy(x => Rank(x.Item2.Health)).ThenByDescending(x => x.n.Now.FailureRate).ThenBy(x => x.n.Name, StringComparer.OrdinalIgnoreCase))
+                    {
+                        <tr>
+                            <td><button type="button" class="od-link" @onclick="() => Select(node.Id)">@node.Name</button></td>
+                            <td><span class="od-health-pill od-h-@verdict.Health.ToString().ToLowerInvariant()">@verdict.Health</span> <span class="od-small od-muted">@string.Join("; ", verdict.Reasons)</span></td>
+                            <td class="od-small">@ServiceRules.PerMinute(node.Now.Count, map.Window)</td>
+                            <td class="od-small">@ServiceRules.Percent(node.Now.FailureRate)</td>
+                            <td class="od-small">@(node.Now.P95Ms is { } p ? ServiceRules.Duration(p) : "–")</td>
+                            <td class="od-small">@node.Host</td>
+                            <td class="od-small">@node.EnvironmentName</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </details>
+    }
+    @if (result.Hidden.Count > 0)
+    {
+        <p class="od-muted od-small">Hidden as noise: @string.Join(", ", result.Hidden). Tick <em>Show hidden</em> to see them.</p>
     }
 
-    @if (map.Sources.Count > 0 && !_state.Sample)
+    @if (map.Sources.Count > 0)
     {
         <details class="od-reproduce">
             <summary>Telemetry read (@map.Sources.Count source(s))</summary>
@@ -136,16 +164,13 @@ else
     @if (Shown is { } r && SelectedNode(r.Map) is { } node)
     {
         var verdict = ServiceRules.Judge(node);
-        var hidden = node.Kind == ServiceKind.Service && Catalog.IsHidden(node.Name);
         <p>
             <span class="od-health-pill od-h-@verdict.Health.ToString().ToLowerInvariant()">@verdict.Health</span>
             @string.Join("; ", verdict.Reasons)
         </p>
-        @if (hidden)
+        @if (node.Kind == ServiceKind.Service)
         {
-            <FluentMessageBar Intent="MessageIntent.Info" AllowDismiss="false" Title="Hidden">
-                Marked as known noise: it's left off the map and the background check doesn't raise findings for it.
-            </FluentMessageBar>
+            <PinToOverview Type="@Cards.ServicesCards.Service" Key="@node.Id" Title="@node.Name" />
         }
         <dl class="od-facts">
             <dt>Kind</dt><dd>@node.Kind@(node.Host is null ? "" : $" · {node.Host}")@(node.Instances > 1 ? $" · {node.Instances} instances" : "")</dd>
@@ -171,6 +196,15 @@ else
         </dl>
         @if (node.Kind == ServiceKind.Service)
         {
+            var hidden = Services.HiddenServices.Contains(node.Name, StringComparer.OrdinalIgnoreCase);
+            <p>
+                <FluentButton Appearance="Appearance.Lightweight" IconStart="@(hidden ? new Icons.Regular.Size16.Eye() : new Icons.Regular.Size16.EyeOff())"
+                              Title="Known noise (a test harness, someone's local run…): leave it off the map and out of the Services check. Local to this app; undo any time."
+                              OnClick="() => ToggleHidden(node.Name, hidden)">@(hidden ? "Unhide" : "Hide as noise")</FluentButton>
+            </p>
+        }
+        @if (node.Kind == ServiceKind.Service)
+        {
             @Compare(node.Now, node.Before, r.Map.Window, "requests")
         }
         @Calls(r.Map, node)
@@ -179,27 +213,16 @@ else
             <p><a href="kubernetes?tab=workloads&q=@Uri.EscapeDataString(node.Name)">Its Kubernetes workloads</a></p>
         }
 
-        @if (node.Kind == ServiceKind.Service && !_state.Sample)
+        @if (node.Kind == ServiceKind.Service)
         {
             <ServiceOwnerCard ServiceName="@node.Name" />
             <ServiceTargetCard ServiceName="@node.Name" />
             <ServiceHealthCheckCard ServiceName="@node.Name" />
-            <div class="od-actions">
-                @if (hidden)
-                {
-                    <FluentButton OnClick="() => Catalog.SetHidden(node.Name, false)">Show on the map again</FluentButton>
-                }
-                else
-                {
-                    <FluentButton Title="Known noise, e.g. a developer's machine or a test harness: leave it off the map and out of alerts"
-                                  OnClick="() => Hide(node.Name)">Hide (known noise)</FluentButton>
-                }
-            </div>
             <section>
                 <h3>Operations</h3>
                 @if (_details is null)
                 {
-                    <FluentProgressRing Width="16px" />
+                    <FluentProgress Width="100%" />
                 }
                 else if (_details.Operations.Count == 0)
                 {
@@ -243,6 +266,70 @@ else
                     {
                         <div class="od-label">Trace one "@traced.Type" end to end</div>
                         <CommandBlock Command="@(traced.TraceCommand!)" />
+                    }
+                </section>
+            }
+            @if (_details?.Identity is { } identity)
+            {
+                <section>
+                    <h3>Who is sending this</h3>
+                    @if (ServiceIdentity.IsUnnamed(node.Name))
+                    {
+                        <FluentMessageBar Intent="MessageIntent.Warning" AllowDismiss="false" Title="No service name">
+                            This app doesn't set a service name, so it reports as "@node.Name" and can't be told apart from other unnamed apps.
+                            Set <code>OTEL_SERVICE_NAME</code> (OpenTelemetry) or the cloud role name (Application Insights SDK). The instances and
+                            properties below show where it runs.
+                        </FluentMessageBar>
+                    }
+                    @if (identity.RunsLocally)
+                    {
+                        <FluentMessageBar Intent="MessageIntent.Warning" AllowDismiss="false" Title="Running on someone's machine">
+                            It's called on localhost, so a developer's machine is sending telemetry into this environment (usually a connection
+                            string copied into local settings). Its traffic and failures are mixed in with the real service's.
+                            The instance names below are the machine names.
+                        </FluentMessageBar>
+                    }
+                    @if (identity.MixedVersions)
+                    {
+                        <p class="od-small">Instances report different app versions: a rollout in progress, or an instance left behind.</p>
+                    }
+                    @if (identity.Instances.Count > 0)
+                    {
+                        <table class="od-table">
+                            <thead><tr><th>Instance</th><th>Items</th><th>Version</th><th>SDK</th><th>Last seen</th></tr></thead>
+                            <tbody>
+                                @foreach (var instance in identity.Instances)
+                                {
+                                    <tr>
+                                        <td class="od-small">@(instance.Name.Length > 0 ? instance.Name : "(none)")</td>
+                                        <td class="od-small">@instance.Items.ToString("N0")</td>
+                                        <td class="od-small">@string.Join(", ", instance.Versions)</td>
+                                        <td class="od-small">@string.Join(", ", instance.Sdks)</td>
+                                        <td class="od-small">@(instance.LastSeen is { } seen ? Ago(seen) : "")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                    @if (identity.Hosts.Count > 0)
+                    {
+                        <div class="od-label">Called on</div>
+                        <ul class="od-list">
+                            @foreach (var (host, requests) in identity.Hosts)
+                            {
+                                <li class="od-small @(ServiceIdentity.IsLocal(host) ? "od-bad" : "")">@host <span class="od-muted">@requests.ToString("N0") requests</span></li>
+                            }
+                        </ul>
+                    }
+                    @if (identity.Clues.Count > 0)
+                    {
+                        <div class="od-label">Telling properties</div>
+                        <dl class="od-facts">
+                            @foreach (var (key, values) in identity.Clues)
+                            {
+                                <dt class="od-small">@key</dt><dd class="od-small">@values</dd>
+                            }
+                        </dl>
                     }
                 </section>
             }
@@ -309,27 +396,13 @@ else
 
     [SupplyParameterFromQuery(Name = "select")] public string? SelectParameter { get; set; }
 
+    private static readonly double[] ZoomSteps = [0.5, 0.67, 0.8, 1, 1.25, 1.5];
+
     private sealed class ServicesState
     {
         public int WindowMinutes { get; set; } = 60;
-        public bool Sample { get; set; }
         public bool ShowHidden { get; set; }
-    }
-
-    /// <summary>Hidden services in the loaded map (sample data is never hidden).</summary>
-    private int HiddenCount => _state.Sample || Shown is not { } r ? 0
-        : r.Map.Nodes.Count - r.Map.WithoutHidden(Catalog.HiddenNames()).Nodes.Count;
-
-    private ServiceMap Visible(ServiceMap map) => _state.Sample || _state.ShowHidden ? map : map.WithoutHidden(Catalog.HiddenNames());
-
-    private void Hide(string name)
-    {
-        Catalog.SetHidden(name, true);
-        if (!_state.ShowHidden)
-        {
-            _flyoutOpen = false;
-            _selected = null;
-        }
+        public double Zoom { get; set; } = 1;
     }
 
     private ServicesState _state = default!;
@@ -341,11 +414,25 @@ else
 
     private TimeSpan Window => TimeSpan.FromMinutes(_state.WindowMinutes);
 
-    private ServiceMapResult? _sample;
+    private (ServiceMapResult Full, string Hidden, ServiceMapResult Shown)? _filtered;
 
-    private ServiceMapResult? Shown => _state.Sample
-        ? _sample ??= new ServiceMapResult(SampleMap.Create(Window), [], [], Time.GetUtcNow())
-        : _data.Value;
+    /// <summary>The map as shown: the page always loads everything, so hiding or unhiding a service is instant.</summary>
+    private ServiceMapResult? Shown
+    {
+        get
+        {
+            if (_data.Value is not { } full)
+                return null;
+
+            var hidden = _state.ShowHidden ? "" : string.Join('\n', Services.HiddenServices);
+            if (_filtered is not { } f || !ReferenceEquals(f.Full, full) || f.Hidden != hidden)
+            {
+                var (map, gone) = ServiceMapFilter.Without(full.Map, _state.ShowHidden ? [] : Services.HiddenServices);
+                _filtered = (full, hidden, full with { Map = map, Hidden = gone });
+            }
+            return _filtered.Value.Shown;
+        }
+    }
 
     private string FlyoutTitle => Shown is { } r
         ? SelectedNode(r.Map)?.Name ?? (r.Map.Edges.FirstOrDefault(e => e.Id == _selected) is { } e ? $"{NameOf(r.Map, e.From)} → {NameOf(r.Map, e.To)}" : "")
@@ -355,7 +442,6 @@ else
     {
         _state = Cache.State<ServicesState>("services");
         Settings.Changed += OnSettingsChanged;
-        Catalog.Changed += OnCatalogChanged;
         await LoadAsync();
         if (SelectParameter is { Length: > 0 } select)
             await Select(select);
@@ -367,7 +453,7 @@ else
     private async Task LoadAsync()
     {
         _data = Cache.Get<ServiceMapResult>(CacheKey());
-        if (!_data.HasValue && !_state.Sample && Settings.SelectedEnvironments().Count > 0)
+        if (!_data.HasValue && Settings.SelectedEnvironments().Count > 0)
             await RefreshAsync();
     }
 
@@ -378,7 +464,7 @@ else
         return _data.RefreshAsync(
             async ct =>
             {
-                var result = await Services.GetAsync(environments, window, ct);
+                var result = await Services.GetAsync(environments, window, ct, includeHidden: true);
                 return new PageLoad<ServiceMapResult>(result, result.BlindSpots);
             },
             ex => Explanations.Explain(ex, "Building the services map"),
@@ -389,18 +475,8 @@ else
     private async Task WindowChangedAsync(ChangeEventArgs e)
     {
         _state.WindowMinutes = int.TryParse(e.Value?.ToString(), out var m) ? m : 60;
-        _sample = null;
         _selected = null;
         await LoadAsync();
-    }
-
-    private async Task SampleChanged(bool on)
-    {
-        _state.Sample = on;
-        _selected = null;
-        _flyoutOpen = false;
-        if (!on)
-            await LoadAsync();
     }
 
     private async Task Select(string id)
@@ -409,7 +485,7 @@ else
         _flyoutOpen = true;
         _details = null;
         StateHasChanged();
-        if (!_state.Sample && Shown is { } r && SelectedNode(r.Map) is { Kind: ServiceKind.Service } node && Services.ProviderFor(node.Provider) is { } provider)
+        if (Shown is { } r && SelectedNode(r.Map) is { Kind: ServiceKind.Service } node && Services.ProviderFor(node.Provider) is { } provider)
         {
             try
             {
@@ -421,6 +497,43 @@ else
             }
         }
     }
+
+    private void ShowHiddenChanged(bool on) => _state.ShowHidden = on;
+
+    private void ToggleHidden(string name, bool hidden)
+    {
+        if (hidden)
+        {
+            Services.Unhide(name);
+            return;
+        }
+        Services.Hide(name);
+        if (!_state.ShowHidden)
+            _flyoutOpen = false;
+    }
+
+    private void Zoom(int direction)
+    {
+        var index = Array.FindIndex(ZoomSteps, z => z >= _state.Zoom - 0.001);
+        _state.Zoom = ZoomSteps[Math.Clamp((index < 0 ? ZoomSteps.Length - 1 : index) + direction, 0, ZoomSteps.Length - 1)];
+    }
+
+    private static int Rank(ServiceHealth health) => health switch
+    {
+        ServiceHealth.Failing => 0,
+        ServiceHealth.Silent => 1,
+        ServiceHealth.Degraded => 2,
+        ServiceHealth.Healthy => 3,
+        _ => 4,
+    };
+
+    private string Ago(DateTimeOffset at) => (Time.GetUtcNow() - at) switch
+    {
+        { TotalMinutes: < 1 } => "just now",
+        { TotalHours: < 1 } d => $"{(int)d.TotalMinutes} min ago",
+        { TotalDays: < 1 } d => $"{(int)d.TotalHours} h ago",
+        var d => $"{(int)d.TotalDays} d ago",
+    };
 
     private ServiceNode? SelectedNode(ServiceMap map) => map.Nodes.FirstOrDefault(n => n.Id.Equals(_selected, StringComparison.OrdinalIgnoreCase));
 
@@ -470,18 +583,15 @@ else
 
     private void OnSettingsChanged() => InvokeAsync(async () =>
     {
-        if (_state.Sample || ReferenceEquals(_data, Cache.Get<ServiceMapResult>(CacheKey())))
+        if (ReferenceEquals(_data, Cache.Get<ServiceMapResult>(CacheKey())))
             return;
         await LoadAsync();
         StateHasChanged();
     });
 
-    private void OnCatalogChanged() => InvokeAsync(StateHasChanged);
-
     public void Dispose()
     {
         Settings.Changed -= OnSettingsChanged;
-        Catalog.Changed -= OnCatalogChanged;
         _leaving.Cancel();
         _leaving.Dispose();
     }

@@ -1,5 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
-using OpsDashboard.Core.Changes;
+using OpsDashboard.Core.Providers;
 using OpsDashboard.Core.Digest;
 using OpsDashboard.Core.Monitoring;
 using OpsDashboard.Core.Plugins;
@@ -26,8 +26,8 @@ public sealed class ReleasesPlugin : IOpsPlugin
     public void ConfigureServices(IServiceCollection services)
     {
         services.AddSingleton<IMonitorTask, ReleaseWatchCheck>();
-        services.AddSingleton<IChangeSource, ReleaseChangeSource>();
-        services.AddSingleton<IChangeSource, DeploymentHistoryChangeSource>();
+        services.AddSingleton<IChangeFeed, ReleaseChangeSource>();
+        services.AddSingleton<IChangeFeed, DeploymentHistoryChangeSource>();
         services.AddSingleton<IDigestContributor, ReleasesDigest>();
     }
 }

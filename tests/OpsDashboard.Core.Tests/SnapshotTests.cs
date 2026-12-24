@@ -351,7 +351,7 @@ public sealed class SnapshotServiceTests : IDisposable
         _resources = () => new([FakeInventory.Resource("fake", "a")], []);
         await _service.TakeAsync(_prod, Ct);
 
-        var changes = (await new SnapshotChanges(_store).GetChangesAsync(new ChangeQuery([_prod], T0, T0.AddDays(2)), Ct)).Value;
+        var changes = (await new SnapshotChanges(_store).ListChangesAsync(_prod, T0, T0.AddDays(2), Ct)).Value;
 
         var change = Assert.Single(changes);
         Assert.Equal(("prod resources: 1 removed", T0.AddHours(24)), (change.Title, change.At));

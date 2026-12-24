@@ -34,10 +34,11 @@
             }
         </span>
         <span>
-            <FluentButton Appearance="Appearance.Lightweight" Loading="_running" OnClick="() => RunAsync(query)">Run now</FluentButton>
+            <FluentButton Appearance="Appearance.Lightweight" Disabled="_running" OnClick="() => RunAsync(query)">Run now</FluentButton>
             <a href="queries?id=@QueryId">Open</a>
         </span>
     </div>
+    <ProgressLine Show="_running" />
 }
 
 @code {

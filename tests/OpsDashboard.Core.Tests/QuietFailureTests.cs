@@ -200,50 +200,6 @@ public class BackgroundJobRulesTests
         Assert.Equal(failed, new JobRun("k", "r", "n", status, T0, "prod").Failed);
 }
 
-public class AlertRulesTests
-{
-    private static CloudAlert Alert(double hoursAgo, string condition = "Fired", string state = "New", Severity severity = Severity.Warning, string target = "/t/a", string rule = "/rules/r1") =>
-        new("azure", Guid.NewGuid().ToString(), "API timeout", severity, "Sev3", "Log Alerts V2", condition, state, T0.AddHours(-hoursAgo))
-        {
-            TargetId = target, Rule = rule, EnvironmentName = "prod",
-        };
-
-    [Theory]
-    [InlineData("Fired", "New", true)]
-    [InlineData("Fired", "Acknowledged", true)]
-    [InlineData("Fired", "Closed", false)]
-    [InlineData("Resolved", "New", false)]
-    public void Still_firing_means_fired_and_not_closed(string condition, string state, bool expected) =>
-        Assert.Equal(expected, Alert(0, condition, state).IsFiring);
-
-    [Fact]
-    public void Repeat_firings_of_a_rule_on_a_target_are_one_group_still_firing_first()
-    {
-        var groups = AlertRules.Group([Alert(5, "Resolved"), Alert(1), Alert(3, "Resolved"), Alert(2, "Resolved", severity: Severity.Critical, target: "/t/b")]);
-
-        Assert.Equal(2, groups.Count);
-        Assert.Equal((3, true), (groups[0].Count, groups[0].StillFiring));
-        Assert.Equal(T0.AddHours(-5), groups[0].First);
-        Assert.StartsWith("Fired 3 times between", AlertRules.Describe(groups[0]));
-        Assert.EndsWith("still firing", AlertRules.Describe(groups[0]));
-    }
-
-    [Fact]
-    public void Groups_by_name_when_there_is_no_rule_id() =>
-        Assert.Single(AlertRules.Group([Alert(0, rule: ""), Alert(1, rule: "")]));
-
-    [Fact]
-    public void A_firing_group_is_one_finding_at_the_worst_firing_severity()
-    {
-        var group = AlertRules.Group([Alert(1, severity: Severity.Error), Alert(2, "Resolved", severity: Severity.Critical)]).Single();
-        var finding = AlertRules.Finding(group);
-
-        Assert.Equal(Severity.Error, finding.Severity);
-        Assert.Equal($"alert|{group.Key}", finding.Key);
-        Assert.Equal("prod", finding.EnvironmentName);
-    }
-}
-
 public class HttpHealthCheckRulesTests
 {
     private static HealthCheckResult Result(HealthState state, int minutes = 0) =>
@@ -317,7 +273,8 @@ public sealed class HttpHealthCheckServiceTests : IDisposable
         var catalog = new ServiceCatalogService(settings);
         // Port 9 (discard) on this machine: refused at once, no network needed.
         catalog.Save(new ServiceInfo { Name = "orders", HealthChecks = [new("prod", "http://127.0.0.1:9/health"), new("dev", "http://127.0.0.1:9/ready")] });
-        catalog.Save(new ServiceInfo { Name = "noise", Hidden = true, HealthChecks = [new("prod", "http://127.0.0.1:9/hidden")] });
+        settings.Update(s => s.HiddenServices.Add("noise"));
+        catalog.Save(new ServiceInfo { Name = "noise", HealthChecks = [new("prod", "http://127.0.0.1:9/hidden")] });
         var checks = new HttpHealthCheckService(catalog, new DocumentStore(_db), TimeProvider.System);
         var task = new HttpHealthCheck(checks);
 
@@ -340,15 +297,17 @@ public class ProviderFanOutTests
 
         public string SourceName => "Fake alerts";
 
-        public Task<ProviderResult<IReadOnlyList<CloudAlert>>> ListAsync(IReadOnlyList<CloudScope> scopes, DateTimeOffset since, CancellationToken cancellationToken) =>
+        public Task<ProviderResult<IReadOnlyList<CloudAlert>>> ListAlertsAsync(IReadOnlyList<CloudScope> scopes, TimeSpan history, CancellationToken cancellationToken) =>
             Task.FromResult(new ProviderResult<IReadOnlyList<CloudAlert>>(list(scopes), []) { Commands = ["fake alerts list"] });
+
+        public IReadOnlyList<string> DescribeCommands(IReadOnlyList<CloudScope> scopes, TimeSpan history) => ["fake alerts list"];
     }
 
-    private static CloudAlert Alert(string id, string condition = "Fired") => new("fake", id, "CPU high", Severity.Error, "Sev1", "Platform", condition, "New", T0) { TargetId = "/vm" };
+    private static CloudAlert Alert(string id, bool fired = true) => new("fake", id, "CPU high", Severity.Error, T0, "Fake alerts") { Fired = fired, State = "New", TargetId = "/vm" };
 
     private static Task<Gathered<CloudAlert>> Gather(IReadOnlyList<EnvironmentDefinition> environments, params IAlertProvider[] providers) =>
         ProviderFanOut.ListAsync(environments, providers, p => p.Provider, p => p.SourceName, "monitoring alerts",
-            (p, scopes, ct) => p.ListAsync(scopes, T0, ct), (a, env) => a with { EnvironmentName = env.Name }, new ExplanationEngine([]), CancellationToken.None);
+            (p, scopes, ct) => p.ListAlertsAsync(scopes, TimeSpan.FromDays(1), ct), (a, env) => a with { EnvironmentName = env.Name }, new ExplanationEngine([]), CancellationToken.None);
 
     [Fact]
     public async Task Items_are_tagged_with_their_environment_and_commands_kept_once()
@@ -376,22 +335,13 @@ public class ProviderFanOutTests
     [Fact]
     public async Task The_alert_check_raises_only_rules_still_firing()
     {
-        var db = LocalDatabase.InMemory();
-        try
-        {
-            var settings = new SettingsService(new SettingsStore(db));
-            var service = new AlertService([new FakeAlerts(_ => [Alert("1"), Alert("2", "Resolved") with { TargetId = "/other" }])], settings, new ExplanationEngine([]), new ManualTime(T0));
-            var check = new AlertCheck(service);
+        var service = new AlertService([new FakeAlerts(_ => [Alert("1"), Alert("2", fired: false) with { TargetId = "/other" }])], new ExplanationEngine([]), new ManualTime(T0));
+        var check = new AlertsCheck(service);
 
-            var result = await check.RunAsync(new MonitorContext([Env("prod", Scope("s1")), Env("onprem")], T0), CancellationToken.None);
+        var result = await check.RunAsync(new MonitorContext([Env("prod", Scope("s1")), Env("onprem")], T0), CancellationToken.None);
 
-            Assert.Equal("Alert firing: CPU high on vm", Assert.Single(result.Findings).Title);
-            Assert.Empty(result.BlindSpots); // the environment no provider reads isn't checked, so it isn't a lasting blind spot
-        }
-        finally
-        {
-            db.Dispose();
-        }
+        Assert.Contains("CPU high", Assert.Single(result.Findings).Title);
+        Assert.Empty(result.BlindSpots); // the environment no provider reads isn't checked, so it isn't a lasting blind spot
     }
 }
 
@@ -453,11 +403,11 @@ public class HealthDigestTests
     [Fact]
     public void Alerts_section_includes_resolved_firings_but_only_firing_ones_need_attention()
     {
-        CloudAlert Alert(string target, string condition, Severity severity) =>
-            new("azure", Guid.NewGuid().ToString(), "Disk full", severity, "Sev1", "Platform", condition, "New", T0.AddHours(-2)) { TargetId = target, EnvironmentName = "prod" };
+        CloudAlert Alert(string target, bool fired, Severity severity) =>
+            new("azure", Guid.NewGuid().ToString(), "Disk full", severity, T0.AddHours(-2), "Azure Monitor alerts") { SeverityLabel = "Sev1", Fired = fired, TargetId = target, EnvironmentName = "prod" };
 
-        var quiet = AlertsDigest.Section([Alert("/a", "Resolved", Severity.Critical)], T0.AddDays(-1));
-        var loud = AlertsDigest.Section([Alert("/a", "Resolved", Severity.Critical), Alert("/b", "Fired", Severity.Error)], T0.AddDays(-1));
+        var quiet = AlertsDigest.Section([Alert("/a", false, Severity.Critical)], T0.AddDays(-1));
+        var loud = AlertsDigest.Section([Alert("/a", false, Severity.Critical), Alert("/b", true, Severity.Error)], T0.AddDays(-1));
 
         Assert.False(quiet.NeedsAttention);
         Assert.Equal(Severity.Info, quiet.Items.Single().Severity);

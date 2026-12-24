@@ -12,13 +12,16 @@ public static class ServiceRules
     public const double SlowdownFactor = 2;
     public const double SlowdownFloorMs = 300;
 
+    /// <summary>Going quiet only counts as silent after real traffic: a handful of requests (a test, a health probe) stopping is normal.</summary>
+    public const long MinimumTrafficForSilent = 20;
+
     public static Verdict Judge(TrafficStats now, TrafficStats before)
     {
         if (now.Count == 0)
         {
-            return before.Count > 0
+            return before.Count >= MinimumTrafficForSilent
                 ? new Verdict(ServiceHealth.Silent, [$"no traffic now (had {before.Count:N0} before)"])
-                : new Verdict(ServiceHealth.Idle, []);
+                : new Verdict(ServiceHealth.Idle, before.Count > 0 ? [$"no traffic now (had only {before.Count:N0} before)"] : []);
         }
 
         var reasons = new List<string>();
@@ -67,6 +70,59 @@ public static class ServiceRules
     private static string Was(string? before) => before is null ? "" : $" (was {before})";
 }
 
+/// <summary>Picking out parts of a map. Pure.</summary>
+public static class ServiceMapFilter
+{
+    /// <summary>
+    /// The map without the hidden services, their calls, and the dependencies (databases, external hosts…) only they
+    /// called, plus which of the hidden ones were actually there.
+    /// </summary>
+    public static (ServiceMap Map, IReadOnlyList<string> Hidden) Without(ServiceMap map, IEnumerable<string> hiddenNames)
+    {
+        var hidden = hiddenNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var gone = map.Nodes.Where(n => n.Kind == ServiceKind.Service && (hidden.Contains(n.Name) || hidden.Contains(n.Id)))
+            .Select(n => n.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (gone.Count == 0)
+            return (map, []);
+
+        var edges = map.Edges.Where(e => !gone.Contains(e.From) && !gone.Contains(e.To)).ToList();
+        var used = edges.SelectMany(e => new[] { e.From, e.To }).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var nodes = map.Nodes.Where(n => !gone.Contains(n.Id) && (n.Kind == ServiceKind.Service || used.Contains(n.Id))).ToList();
+        var names = map.Nodes.Where(n => gone.Contains(n.Id)).Select(n => n.Name).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        return (map with { Nodes = nodes, Edges = edges }, names);
+    }
+
+    /// <summary>
+    /// Everything that flows through one call: the services leading to its caller (directly or further back) and
+    /// everything its callee goes on to call. Used to highlight a route when a line on the map is picked.
+    /// </summary>
+    public static (IReadOnlySet<string> Nodes, IReadOnlySet<string> Edges) Route(ServiceMap map, ServiceEdge through)
+    {
+        var upstream = Reach(through.From, e => e.To, e => e.From);
+        var downstream = Reach(through.To, e => e.From, e => e.To);
+        var edges = map.Edges
+            .Where(e => e.Id == through.Id
+                        || upstream.Contains(e.From) && upstream.Contains(e.To)
+                        || downstream.Contains(e.From) && downstream.Contains(e.To))
+            .Select(e => e.Id)
+            .ToHashSet();
+        return (upstream.Concat(downstream).ToHashSet(StringComparer.OrdinalIgnoreCase), edges);
+
+        // Walks the map from one node in one direction; the visited set stops loops.
+        HashSet<string> Reach(string start, Func<ServiceEdge, string> from, Func<ServiceEdge, string> to)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { start };
+            var queue = new Queue<string>([start]);
+            while (queue.TryDequeue(out var node))
+            {
+                foreach (var next in map.Edges.Where(e => from(e).Equals(node, StringComparison.OrdinalIgnoreCase)).Select(to).Where(seen.Add))
+                    queue.Enqueue(next);
+            }
+            return seen;
+        }
+    }
+}
+
 /// <summary>Combines maps from several telemetry sources or clouds: same id means the same service. Pure.</summary>
 public static class ServiceMapMerge
 {
@@ -102,7 +158,9 @@ public static class ServiceMapMerge
 
         return new ServiceMap(nodes, edges, window)
         {
-            Sources = maps.SelectMany(m => m.Sources).GroupBy(s => s.Id, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList(),
+            Sources = maps.SelectMany(m => m.Sources).GroupBy(s => s.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First() with { EnvironmentName = string.Join(", ", g.Select(s => s.EnvironmentName).Where(e => !string.IsNullOrEmpty(e)).Distinct()) })
+                .ToList(),
             Commands = maps.SelectMany(m => m.Commands).Distinct().ToList(),
         };
     }

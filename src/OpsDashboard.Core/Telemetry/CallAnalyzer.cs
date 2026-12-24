@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text;
-using OpsDashboard.Core.Changes;
+using OpsDashboard.Core.Providers;
 using OpsDashboard.Core.Investigation;
 using OpsDashboard.Core.Model;
 
