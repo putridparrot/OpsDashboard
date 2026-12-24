@@ -23,7 +23,7 @@ public static class RedisErrors
             p => p.MessageContains("NOPERM"),
             _ => new Explanation("redis.noperm", "Not allowed by Redis ACL",
                 "The user is signed in but its ACL doesn't allow this command.",
-                ["A read-only ACL for this app needs: +ping +info +role +dbsize +scan +type +ttl +pttl +slowlog|get +latency|latest +client|list +pubsub|channels +pubsub|numsub +memory|usage +config|get"])),
+                ["A read-only ACL for this app needs: +ping +info +role +dbsize +scan +type +ttl +pttl +slowlog|get +latency|latest +client|list +pubsub|channels +pubsub|numsub +memory|usage"])),
 
         Rule("redis.unknown-command",
             p => p.MessageContains("unknown command") || p.MessageContains("ERR unknown subcommand"),
@@ -45,7 +45,7 @@ public static class RedisErrors
                 "redis-cli -h <host> -p <port> --tls PING")),
 
         Rule("redis.cluster",
-            p => p.MessageContains("CLUSTERDOWN") || p.MessageContains("MOVED") || p.MessageContains("CROSSSLOT"),
+            p => p.MessageContains("CLUSTERDOWN") || p.Message.Contains("MOVED", StringComparison.Ordinal) /* not "removed" */ || p.MessageContains("CROSSSLOT"),
             _ => new Explanation("redis.cluster", "Redis cluster problem",
                 "The cluster is rebalancing or a shard is down (CLUSTERDOWN/MOVED), or a command touched keys in different slots (CROSSSLOT).",
                 ["Wait for scaling or failover to finish.", "Use hash tags {…} so related keys share a slot."])),

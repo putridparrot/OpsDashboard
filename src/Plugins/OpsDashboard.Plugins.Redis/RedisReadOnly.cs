@@ -10,7 +10,7 @@ public static class RedisReadOnly
     {
         "PING", "INFO", "ROLE", "TIME", "DBSIZE", "SCAN", "TYPE", "TTL", "PTTL",
         "SLOWLOG GET", "SLOWLOG LEN", "LATENCY LATEST", "CLIENT LIST", "CLIENT INFO",
-        "PUBSUB CHANNELS", "PUBSUB NUMSUB", "PUBSUB NUMPAT", "CONFIG GET", "MEMORY USAGE",
+        "PUBSUB CHANNELS", "PUBSUB NUMSUB", "PUBSUB NUMPAT", "MEMORY USAGE",
     };
 
     /// <summary>Commands with a sub-command, which is part of what's allowed.</summary>

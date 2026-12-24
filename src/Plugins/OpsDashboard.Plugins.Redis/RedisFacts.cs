@@ -121,7 +121,7 @@ public static class Backplane
         var hubs = new Dictionary<string, (HashSet<string> Servers, int Connections, int Groups, int Users, long AllSubscribers)>();
         foreach (var (channel, subscribers) in channels)
         {
-            var (at, marker) = Markers.Select(m => (At: channel.IndexOf(m, StringComparison.Ordinal), Marker: m)).Where(x => x.At > 0).OrderBy(x => x.At).FirstOrDefault();
+            var (at, marker) = Markers.Select(m => (At: Find(channel, m), Marker: m)).Where(x => x.At > 0).OrderBy(x => x.At).FirstOrDefault();
             if (marker is null)
                 continue;
             var hub = channel[..at];
@@ -129,7 +129,7 @@ public static class Backplane
             var entry = hubs.GetValueOrDefault(hub, ([], 0, 0, 0, 0));
             switch (marker)
             {
-                case ":all" when rest.Length == 0: entry.AllSubscribers = Math.Max(entry.AllSubscribers, subscribers); break;
+                case ":all": entry.AllSubscribers = Math.Max(entry.AllSubscribers, subscribers); break;
                 case ":internal:" when rest.StartsWith("ack:", StringComparison.Ordinal) || rest.StartsWith("return:", StringComparison.Ordinal):
                     entry.Servers.Add(rest[(rest.IndexOf(':') + 1)..]);
                     break;
@@ -144,6 +144,11 @@ public static class Backplane
             .OrderByDescending(h => h.Connections).ThenBy(h => h.Hub)
             .ToList();
     }
+
+    /// <summary>":all" is always the end of the name, so "cache:allocations" isn't a hub's channel.</summary>
+    private static int Find(string channel, string marker) =>
+        marker != ":all" ? channel.IndexOf(marker, StringComparison.Ordinal)
+        : channel.EndsWith(marker, StringComparison.Ordinal) ? channel.Length - marker.Length : -1;
 
     /// <summary>"MyApp.Hubs.ChatHub" → "ChatHub" (any channel prefix before it is kept out of the short name).</summary>
     private static string Short(string fullName) => fullName[(fullName.LastIndexOfAny(['.', ':']) + 1)..];
@@ -203,7 +208,7 @@ public static class RedisRules
         if (info.MaxMemory > 0 && (double)info.UsedMemory / info.MaxMemory is var used and >= 0.8)
             Add("memory", used >= 0.9 ? Severity.Error : Severity.Warning, $"{name} is {used:P0} of its memory limit", "Memory getting full",
                 $"Using {Bytes(info.UsedMemory)} of {Bytes(info.MaxMemory)} (policy {info.Policy}).", "Run the key-space summary to see what's taking the space.");
-        else if (info.MaxMemory == 0)
+        else if (info["maxmemory"] is "0") // not when it's missing, e.g. INFO was refused
             Add("no-limit", Severity.Info, $"{name} has no memory limit", "No maxmemory",
                 "maxmemory is 0, so Redis can grow until the host runs out of RAM and the process is killed.", "Set maxmemory and an eviction policy.");
 
