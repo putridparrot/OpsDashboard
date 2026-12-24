@@ -23,6 +23,8 @@
     <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Environments\OpsDashboard.Plugins.Environments.csproj" />
     <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Health\OpsDashboard.Plugins.Health.csproj" />
     <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Cloudflare\OpsDashboard.Plugins.Cloudflare.csproj" />
+    <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Gcp\OpsDashboard.Plugins.Gcp.csproj" />
+    <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Aws\OpsDashboard.Plugins.Aws.csproj" />
   </ItemGroup>
 
 </Project>

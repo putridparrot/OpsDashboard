@@ -19,6 +19,8 @@
     <Project Path="src/Plugins/OpsDashboard.Plugins.Timeline/OpsDashboard.Plugins.Timeline.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Health/OpsDashboard.Plugins.Health.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Cloudflare/OpsDashboard.Plugins.Cloudflare.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Gcp/OpsDashboard.Plugins.Gcp.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Aws/OpsDashboard.Plugins.Aws.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Signals/OpsDashboard.Plugins.Signals.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Releases/OpsDashboard.Plugins.Releases.csproj" />
   </Folder>

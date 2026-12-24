@@ -27,6 +27,8 @@ under the local app-data folder (`%LOCALAPPDATA%` on Windows, `~/Library/Applica
 | `src/OpsDashboard.Desktop.Windows` | Windows host: WPF + BlazorWebView, tray icon (coloured by the worst open finding), notifications, dark title bar. |
 | `src/OpsDashboard.Desktop.CrossPlatform` | macOS / Linux host: Photino window (also runs on Windows, without a tray). |
 | `src/Plugins/OpsDashboard.Plugins.Azure` | Azure: sign-in (Azure CLI / azd / Azure PowerShell login), subscriptions and resource groups, Resource Graph inventory, AKS clusters (and what Container Insights recorded about them), Service Health and Resource Health (the **Azure status** page), Azure Monitor alerts (the **Azure alerts** page), KQL against Resource Graph and Log Analytics, Azure "Why?" rules. |
+| `src/Plugins/OpsDashboard.Plugins.Aws` | AWS's public status (no sign-in). Accounts and resources to come. |
+| `src/Plugins/OpsDashboard.Plugins.Gcp` | Google Cloud's public status (no sign-in). Projects and resources to come. |
 | `src/Plugins/OpsDashboard.Plugins.Cloudflare` | Cloudflare's public status (no sign-in): incidents, maintenance, services and data centres. |
 | `src/Plugins/OpsDashboard.Plugins.Inventory` | The cloud-neutral Resources page. |
 | `src/Plugins/OpsDashboard.Plugins.Kubernetes` | Kubernetes: problems, workloads, routes, Helm releases, events archive, workload pages with pod stories, live logs. |
@@ -165,6 +167,12 @@ Other clouds plug in through `IClusterMonitoringProvider`.
   (at first every service and no data centres, as some data centre is nearly always in maintenance); those raise findings through
   *Provider health* and show on the Overview and the Timeline, at Cloudflare's own severity. Public status belongs to no
   environment, so its provider sets `IServiceHealthProvider.NeedsScopes` to false and is asked once.
+- **AWS status** (`/aws/status`) and **Google Cloud status** (`/gcp/status`), one plugin each: open and past events from each
+  cloud's public status page, with the regions and services affected and how bad the provider says they are. No account or sign-in, and
+  nothing about your own account. *What I follow* picks regions and services; to begin with no region is followed, so only events
+  that name no region raise findings. Both share `PublicStatusSource` (`Core/Health`) and `PublicStatusView` (`Ui`): another cloud
+  needs only a source that reads its status into a `PublicStatus`. AWS's past events and its list of regions come from files its own
+  dashboard uses but doesn't document, so if they move, that's a blind spot and open events still show.
 - **Queries**: a library of saved queries. Azure offers KQL against **Resource Graph** (your resources across the
   environment's subscriptions) and against a **Log Analytics workspace or Application Insights** resource (with a
   time range). Run a query and see the results with the matching CLI command. **Pin** it to show it on the Overview

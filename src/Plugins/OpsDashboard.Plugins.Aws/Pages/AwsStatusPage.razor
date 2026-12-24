@@ -1,0 +1,16 @@
+@page "/aws/status"
+@inject AwsStatus Source
+
+<PublicStatusView Source="Source" CardType="@AwsPlugin.StatusCard" EventId="@EventId">
+    <Notes>
+        <p>A disruption shows as an error and anything else as a warning: AWS calls most of its events "informational", even rising
+            error rates.
+            Services AWS says have recovered are left off an open event.</p>
+        <p>The past events come from a file AWS's own status page uses. AWS doesn't document it, so it could move; if it does, open
+            events still show and the page says what's missing.</p>
+    </Notes>
+</PublicStatusView>
+
+@code {
+    [SupplyParameterFromQuery(Name = "event")] public string? EventId { get; set; }
+}

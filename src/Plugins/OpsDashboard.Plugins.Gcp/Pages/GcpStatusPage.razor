@@ -1,0 +1,15 @@
+@page "/gcp/status"
+@inject GcpStatus Source
+
+<PublicStatusView Source="Source" CardType="@GcpPlugin.StatusCard" EventId="@EventId">
+    <Notes>
+        <p>Google grades each incident itself: an outage, or one of high severity, shows as an error, a disruption as a warning and
+            anything else as info.</p>
+        <p>Google posts only wider incidents here. Smaller ones appear in Personalized Service Health, which needs a sign-in and isn't
+            read yet.</p>
+    </Notes>
+</PublicStatusView>
+
+@code {
+    [SupplyParameterFromQuery(Name = "event")] public string? EventId { get; set; }
+}

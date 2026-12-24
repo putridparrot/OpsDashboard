@@ -1,0 +1,74 @@
+@* Which regions and services matter: only those raise findings, and reach the Overview and the Timeline. *@
+@inject SettingsService Settings
+
+<div>
+    <p class="od-small">Only what you follow raises findings and shows on the Overview and the Timeline. This page always shows the rest too.</p>
+    <FluentTextField @bind-Value="_filter" @bind-Value:event="oninput" Placeholder="Find a region or service" Style="width: 100%;" />
+
+    <h3>Regions</h3>
+    <p class="od-small od-muted">@_regions.Count chosen. Events that name no region are always followed.</p>
+    @foreach (var r in Status.Regions.Where(r => Shown(r.Label)))
+    {
+        @Pick(r.Id, r.Label, _regions)
+    }
+
+    <h3>Services</h3>
+    <label><input type="checkbox" @bind="_allServices" /> All services</label>
+    @if (!_allServices)
+    {
+        <p class="od-small od-muted">@_services.Count of @Status.Services.Count chosen</p>
+        @foreach (var s in Status.Services.Where(Shown))
+        {
+            @Pick(s, s, _services)
+        }
+    }
+
+    <div class="od-actions">
+        <FluentButton Appearance="Appearance.Accent" OnClick="Save">Save</FluentButton>
+    </div>
+    @if (_saved)
+    {
+        <p class="od-muted od-small">Saved. Findings follow at the next Provider health check, within 10 minutes.</p>
+    }
+</div>
+
+@code {
+    /// <summary>The settings are kept under the provider's name.</summary>
+    [Parameter, EditorRequired] public string Provider { get; set; } = "";
+
+    [Parameter, EditorRequired] public PublicStatus Status { get; set; } = default!;
+
+    private string? _filter;
+    private bool _allServices;
+    private HashSet<string> _services = [];
+    private HashSet<string> _regions = [];
+    private bool _saved;
+
+    protected override void OnInitialized()
+    {
+        var s = Settings.Plugin<PublicStatusSettings>(Provider);
+        (_allServices, _services, _regions) = (s.AllServices, [.. s.Services], [.. s.Regions]);
+    }
+
+    private bool Shown(string name) => string.IsNullOrWhiteSpace(_filter) || name.Contains(_filter.Trim(), StringComparison.CurrentCultureIgnoreCase);
+
+    private RenderFragment Pick(string id, string name, HashSet<string> chosen) =>
+        @<label style="display: block; padding: 2px 0;"><input type="checkbox" checked="@chosen.Contains(id)" @onchange="e => Set(chosen, id, e.Value is true)" /> @name</label>;
+
+    private void Set(HashSet<string> chosen, string id, bool on)
+    {
+        _ = on ? chosen.Add(id) : chosen.Remove(id);
+        _saved = false;
+    }
+
+    private void Save()
+    {
+        Settings.UpdatePlugin<PublicStatusSettings>(Provider, s =>
+        {
+            s.AllServices = _allServices;
+            s.Services = [.. _services.Order()];
+            s.Regions = [.. _regions.Order()];
+        });
+        _saved = true;
+    }
+}

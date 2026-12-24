@@ -1,0 +1,191 @@
+@* The whole page for a cloud's public status; each cloud's plugin supplies the source and says how it's read. *@
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="@Source.SourceName" Description="@($"What {Source.DisplayName} says about its own services and regions.")">
+    <Actions>
+        <FluentButton IconStart="@(new Icons.Regular.Size16.Settings())" Disabled="@(!_data.HasValue)" OnClick="() => _followOpen = true">What I follow</FluentButton>
+        <PinToOverview Type="@CardType" Title="@Source.SourceName" />
+    </Actions>
+    <WhatItShows>
+        <p>The events on @Source.DisplayName's public status page: what's open, with its updates, and what was resolved recently. It
+            isn't about your own account.</p>
+        <p>Choose <b>What I follow</b> to say which regions and services matter to you. To begin with you follow no regions, so only
+            events that name no region raise findings and show on the Overview and the Timeline.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Read from @Source.DisplayName's public status data, with no account or sign-in, by the background "Provider health" check
+            every 10 minutes and when you refresh.</p>
+        @Notes
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in Source.DescribeCommands([]))
+        {
+            <CommandBlock Command="@command" />
+        }
+        <p><ExternalLink Url="@Source.Site">@Source.DisplayName's status page</ExternalLink></p>
+    </SeeItYourself>
+</PageHeader>
+
+<RefreshBar Data="_data" PageKey="@($"{Source.Provider}-status")" OnRefresh="() => RefreshAsync(true)" />
+<BlindSpotList Items="_data.BlindSpots" />
+
+@if (_data.Value is { } status)
+{
+    var follow = Source.Settings;
+    var open = status.Events.Where(e => e.Active).OrderByDescending(e => e.Severity).ThenByDescending(e => e.Updated).ToList();
+    var mine = open.Where(follow.Follows).ToList();
+    var elsewhere = open.Except(mine).ToList();
+    var resolved = status.Events.Where(e => !e.Active).OrderByDescending(e => e.Start).ToList();
+
+    <section class="od-tiles" aria-label="Summary">
+        @Tile("Open events affecting what you follow", mine.Count, mine.Any(e => e.Severity >= Severity.Error) ? "error" : "warning")
+        @Tile("Open events elsewhere", elsewhere.Count, "info")
+        @Tile("Regions you follow", follow.Regions.Count, "info")
+    </section>
+    @if (follow.Regions.Count == 0)
+    {
+        <p>You follow no regions yet. <button type="button" class="od-link" @onclick="() => _followOpen = true">Choose the ones you use</button> to get findings about them.</p>
+    }
+
+    <section>
+        <h2>Open events</h2>
+        @if (mine.Count == 0)
+        {
+            <p class="od-muted">None affect what you follow.</p>
+        }
+        @Table(mine)
+        @if (elsewhere.Count > 0)
+        {
+            <h3>Elsewhere</h3>
+            @Table(elsewhere)
+        }
+    </section>
+
+    <section>
+        <h2>Resolved</h2>
+        @if (resolved.Count == 0)
+        {
+            <p class="od-muted">Nothing listed.</p>
+        }
+        @Table(resolved.Take(10).ToList())
+        @if (resolved.Count > 10)
+        {
+            <details>
+                <summary>@(resolved.Count - 10) older</summary>
+                @Table(resolved.Skip(10).ToList())
+            </details>
+        }
+    </section>
+
+    <Flyout @bind-Open="_followOpen" Title="What I follow">
+        <PublicStatusFollow Provider="@Source.Provider" Status="status" />
+    </Flyout>
+}
+
+<Flyout @bind-Open="_detailOpen" Title="@(_detail?.Title ?? "")">
+    @if (_detail is { } e)
+    {
+        <dl class="od-facts">
+            <dt>State</dt><dd>@(e.Active ? "open" : "resolved")@(e.Impact.Length > 0 ? $" · {e.Impact}" : "")</dd>
+            <dt>When</dt><dd>@When(e)</dd>
+            <dt>Regions</dt><dd>@(e.Regions.Count > 0 ? string.Join(", ", e.Regions.Select(r => r.Label)) : "none named")</dd>
+            <dt>Services</dt><dd>@(e.Services.Count > 0 ? string.Join(", ", e.Services) : "none named")</dd>
+        </dl>
+        <section>
+            <h3>What @Source.DisplayName says</h3>
+            @foreach (var u in e.Updates)
+            {
+                <p class="od-prewrap"><span class="od-muted od-small">@u.At.ToLocalTime().ToString("g")</span><br />@u.Text</p>
+            }
+        </section>
+        @if (e.Link is { } link)
+        {
+            <p><ExternalLink Url="@link">Open on @Source.DisplayName's status page</ExternalLink></p>
+        }
+    }
+</Flyout>
+
+@code {
+    [Parameter, EditorRequired] public PublicStatusSource Source { get; set; } = default!;
+
+    /// <summary>The kind of Overview card that shows the same.</summary>
+    [Parameter, EditorRequired] public string CardType { get; set; } = "";
+
+    /// <summary>Opens this event at first (from a link).</summary>
+    [Parameter] public string? EventId { get; set; }
+
+    /// <summary>How this cloud's status is read, for the help.</summary>
+    [Parameter] public RenderFragment? Notes { get; set; }
+
+    private PageData<PublicStatus> _data = new();
+    private readonly CancellationTokenSource _leaving = new();
+    private PublicEvent? _detail;
+    private bool _detailOpen;
+    private bool _followOpen;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Settings.Changed += OnSettingsChanged;
+        _data = Cache.Get<PublicStatus>($"{Source.Provider}-status");
+        if (!_data.HasValue)
+            await RefreshAsync(false);
+        if (EventId is { Length: > 0 } id && _data.Value?.Events.FirstOrDefault(e => e.Id == id) is { } linked)
+            Open(linked);
+    }
+
+    private Task RefreshAsync(bool force) => _data.RefreshAsync(
+        async ct =>
+        {
+            var status = await Source.GetAsync(ct, force);
+            return new PageLoad<PublicStatus>(status, status.BlindSpots);
+        },
+        ex => Explanations.Explain(ex, $"Reading {Source.DisplayName}'s status"),
+        Time,
+        _leaving.Token);
+
+    private void Open(PublicEvent e) => (_detail, _detailOpen) = (e, true);
+
+    private static string When(PublicEvent e) =>
+        e.Start is not { } start ? "" : $"{start.ToLocalTime():g}{(e.End is { } end ? $" → {end.ToLocalTime():g}" : e.Active ? " → ongoing" : "")}";
+
+    private RenderFragment Tile(string label, int count, string severity) =>
+        @<div class="od-tile od-tile-@severity @(count == 0 ? "zero" : "")">
+            <span class="od-tile-count">@count</span>
+            <span class="od-tile-label">@label</span>
+        </div>;
+
+    private RenderFragment Table(IReadOnlyList<PublicEvent> events) =>
+        @<text>
+            @if (events.Count > 0)
+            {
+                <table class="od-table">
+                    <thead><tr><th>Event</th><th>Regions</th><th>Services</th><th>When</th><th>Updated</th></tr></thead>
+                    <tbody>
+                        @foreach (var e in events)
+                        {
+                            <tr class="od-clickable" @onclick="() => Open(e)">
+                                <td><SeverityBadge Severity="@e.Severity" /> <button type="button" class="od-link" style="margin-left: 6px;">@e.Title</button></td>
+                                <td class="od-small">@string.Join(", ", e.Regions.Take(3).Select(r => r.Label))@(e.Regions.Count > 3 ? $" and {e.Regions.Count - 3} more" : "")</td>
+                                <td class="od-small">@string.Join(", ", e.Services.Take(3))@(e.Services.Count > 3 ? $" and {e.Services.Count - 3} more" : "")</td>
+                                <td class="od-small">@When(e)</td>
+                                <td class="od-muted">@(e.Updated is { } u ? TimeText.Ago(u, Time.GetUtcNow()) : "")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </text>;
+
+    private void OnSettingsChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

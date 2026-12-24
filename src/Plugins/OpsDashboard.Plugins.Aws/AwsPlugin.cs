@@ -1,0 +1,37 @@
+using Microsoft.Extensions.DependencyInjection;
+using OpsDashboard.Core.Plugins;
+using OpsDashboard.Core.Providers;
+
+namespace OpsDashboard.Plugins.Aws;
+
+/// <summary>AWS. So far only what it publishes about itself, which needs no sign-in; accounts and resources come later.</summary>
+public sealed class AwsPlugin : IOpsPlugin
+{
+    public const string StatusCard = "aws.status";
+
+    public string Id => ProviderNames.Aws;
+
+    public string Name => "AWS";
+
+    public string Description => "AWS's public status: open and recent events by region and service. Needs no account or sign-in.";
+
+    public IReadOnlyList<NavItem> NavItems { get; } = [new("AWS status", "aws/status", "HeartPulse", 41)];
+
+    public void ConfigureServices(IServiceCollection services)
+    {
+        services.AddSingleton<AwsStatus>();
+        services.AddSingleton<IServiceHealthProvider>(sp => sp.GetRequiredService<AwsStatus>());
+        services.AddSingleton<IOverviewCards, AwsCards>();
+    }
+}
+
+public sealed class AwsCards : IOverviewCards
+{
+    public IReadOnlyList<CardKind> Kinds { get; } =
+    [
+        new(AwsPlugin.StatusCard, "AWS status", "Open events on AWS's public status page that affect what you follow.", typeof(AwsStatusCard))
+        {
+            Href = _ => "aws/status", CheckId = "core.provider-health",
+        },
+    ];
+}

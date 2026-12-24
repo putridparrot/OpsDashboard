@@ -1,0 +1,38 @@
+@* The Overview card for a cloud's public status: what's open that affects what you follow. *@
+@inject TimeProvider Time
+
+@if (Source.Latest is not { } status)
+{
+    <p class="od-muted">Not read yet.</p>
+}
+else
+{
+    var follow = Source.Settings;
+    var open = status.Events.Where(e => e.Active).ToList();
+    var mine = open.Where(follow.Follows).OrderByDescending(e => e.Severity).ThenByDescending(e => e.Updated).ToList();
+    @if (mine.Count == 0)
+    {
+        <p class="od-good">Nothing open that affects what you follow.</p>
+    }
+    <ul class="od-list">
+        @foreach (var e in mine.Take(5))
+        {
+            <li><SeverityBadge Severity="@e.Severity" /> <a href="@($"{Source.Provider}/status?event={Uri.EscapeDataString(e.Id)}")">@e.Title</a></li>
+        }
+    </ul>
+    <p class="od-muted od-small">
+        @if (open.Count > mine.Count)
+        {
+            @($"{open.Count - mine.Count} open elsewhere. ")
+        }
+        @if (follow.Regions.Count == 0)
+        {
+            @("You follow no regions yet. ")
+        }
+        Read @TimeText.Ago(status.At, Time.GetUtcNow())
+    </p>
+}
+
+@code {
+    [Parameter, EditorRequired] public PublicStatusSource Source { get; set; } = default!;
+}
