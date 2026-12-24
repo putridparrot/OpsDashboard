@@ -1,0 +1,43 @@
+@* How often signals are collected, and from which sources. Saved with the app's settings. *@
+@inject SignalService Signals
+@inject SettingsService Settings
+
+<div class="od-fields">
+    <label>Collect every
+        <select class="od-select" @bind="Interval">
+            @foreach (var minutes in new[] { 5, 15, 30, 60, 240 })
+            {
+                <option value="@minutes">@(minutes < 60 ? $"{minutes} minutes" : minutes == 60 ? "hour" : $"{minutes / 60} hours")</option>
+            }
+        </select>
+    </label>
+    <p class="od-small od-muted">Each Azure Monitor metric of each resource is one read, so with hundreds of resources a longer interval, or
+        turning that source off, keeps the number of calls down.</p>
+    <h3>Sources</h3>
+    @foreach (var source in Signals.Sources)
+    {
+        <label class="od-check">
+            <input type="checkbox" checked="@IsOn(source)" @onchange="e => Toggle(source, e.Value is true)" />
+            <span><strong>@source.Name</strong><br /><span class="od-small od-muted">@string.Join(", ", source.Metrics.Select(m => m.Title))</span></span>
+        </label>
+    }
+</div>
+
+@code {
+    private int Interval
+    {
+        get => Signals.Options.IntervalMinutes;
+        set => Update(s => s.IntervalMinutes = value);
+    }
+
+    private bool IsOn(ISignalSource source) => !Signals.Options.DisabledSources.Contains(source.Name, StringComparer.OrdinalIgnoreCase);
+
+    private void Toggle(ISignalSource source, bool on) => Update(s =>
+    {
+        s.DisabledSources.RemoveAll(n => n.Equals(source.Name, StringComparison.OrdinalIgnoreCase));
+        if (!on)
+            s.DisabledSources.Add(source.Name);
+    });
+
+    private void Update(Action<SignalSettings> change) => Settings.UpdatePlugin(SignalSettings.PluginId, change);
+}

@@ -14,6 +14,9 @@
         <p>The app looks for matching pods every @LogStreamer.DiscoveryInterval.TotalSeconds seconds and follows each one's log
             stream directly from the Kubernetes API, so new pods from a rollout join automatically. It keeps the newest
             20,000 lines. The line filter and pause only change what's shown; following carries on.</p>
+        <p>A cluster whose API can't be used is followed through its cloud's monitoring instead, if that's turned on (on AKS, Container
+            Insights): new lines are fetched every @LogStreamer.MonitoringInterval.TotalSeconds seconds, starting with those from the last 15 minutes. They arrive a few
+            minutes after they're written, and only if container logs are collected. Log tables on the Basic plan can't be read this way.</p>
     </HowItWorks>
     <SeeItYourself>
         <CommandBlock Command="@($"kubectl logs -f --all-containers --prefix --max-log-requests 20 -l <label selector> -n <namespace>")" />
@@ -41,6 +44,13 @@
 </div>
 
 <BlindSpotList Items="Streamer.Problems" />
+@foreach (var m in Streamer.Monitored)
+{
+    <p class="od-muted od-small">
+        @m.Cluster.Name is followed through @m.Cluster.MonitoringSource: lines arrive a few minutes late.
+        <WhyPanel Explanation="m.ApiProblem" />
+    </p>
+}
 
 @if (Streamer.Running || Streamer.Streams.Count > 0)
 {
@@ -74,7 +84,7 @@
     {
         <FluentMessageBar Intent="MessageIntent.Info" AllowDismiss="false" Title="Nothing matches">
             No running pod's name contains "@Streamer.Match" in @(Streamer.Searched.Count == 0 ? "any cluster" : string.Join("; ", Streamer.Searched)).
-            Still looking every @LogStreamer.DiscoveryInterval.TotalSeconds seconds.
+            Still looking every @LogStreamer.DiscoveryInterval.TotalSeconds seconds.@(Streamer.Monitored.Count > 0 ? " Clusters followed through monitoring show a pod once it has written something." : "")
         </FluentMessageBar>
     }
     else
@@ -86,7 +96,7 @@
     {
         <details class="od-reproduce">
             <summary>Run it yourself: follow these pods with kubectl</summary>
-            @foreach (var s in Streamer.Streams.Take(8))
+            @foreach (var s in Streamer.Streams.Where(s => Streamer.Monitored.All(m => ClusterKeys.Of(m.Cluster) != ClusterKeys.Of(s.Cluster))).Take(8))
             {
                 <CommandBlock Command="@Commands.Kubectl(s.Cluster, $"-n {s.Namespace} logs -f {s.Pod} -c {s.Container} --tail=100")" />
             }

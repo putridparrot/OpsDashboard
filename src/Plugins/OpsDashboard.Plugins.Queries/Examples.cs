@@ -17,6 +17,8 @@ internal static class Examples
     public const string Exceptions = "Exceptions and failures";
     public const string Performance = "Performance";
     public const string RedisSignalR = "Redis and SignalR";
+    public const string ServiceBus = "Service Bus";
+    public const string Search = "Search";
 
     private const string Graph = "resource-graph";
     private const string Logs = "log-analytics";
@@ -359,6 +361,187 @@ internal static class Examples
             | summarize requests = count(), failed = countif(success == false) by bin(timestamp, 1h)
             | extend failedPercent = round(100.0 * failed / requests, 1)
             | order by timestamp asc
+            """),
+
+        Q(Performance, "Failure spike against the week", Logs,
+            "Anomaly detection on failed requests: 15-minute buckets against the last 7 days, so there's no fixed threshold to tune. Rows are spikes in the last hour; pinned with an alert above 0, it tells you when failures jump.",
+            """
+            requests
+            | make-series failures = countif(success == false) default = 0 on timestamp from ago(7d) to now() step 15m
+            | extend (anomalies, score, baseline) = series_decompose_anomalies(failures, 2.5, -1, 'linefit')
+            | mv-expand timestamp to typeof(datetime), failures to typeof(long), anomalies to typeof(int), baseline to typeof(double)
+            | where timestamp > ago(1h) and anomalies > 0
+            | project timestamp, failures, baseline = round(baseline, 1)
+            """, hours: 24 * 7, alertAbove: 0),
+
+        Q(Performance, "Operations failing more than 5%", Logs,
+            "Operations where more than 1 in 20 requests failed, worst first.",
+            """
+            requests
+            | summarize total = count(), failed = countif(success == false) by operation_Name, cloud_RoleName
+            | extend failureRate = round(100.0 * failed / total, 2)
+            | where total >= 20 and failureRate > 5
+            | order by failed desc
+            """, hours: 1, alertAbove: 0),
+
+        Q(Performance, "Slow dependencies (P95 over 2 s)", Logs,
+            "Dependencies whose 95th-percentile duration is over 2 seconds, with volume and failures.",
+            """
+            dependencies
+            | summarize calls = count(), p95 = round(percentile(duration, 95), 0), failed = countif(success == false) by target, type, cloud_RoleName
+            | where calls > 10 and p95 > 2000
+            | order by p95 desc
+            """, hours: 1, alertAbove: 0),
+
+        Q(Performance, "Silent service (no requests)", Logs,
+            "A row when no requests at all were recorded in the last 15 minutes: catches outages that produce no errors. Pin it with an alert above 0.",
+            """
+            requests
+            | where timestamp > ago(15m)
+            | summarize requests = count()
+            | where requests == 0
+            """, hours: 1, alertAbove: 0, severity: Severity.Critical),
+
+        Q(Suspicious, "Traffic from a new country", Logs,
+            "Countries sending requests in the last day that sent none in the 30 days before. client_IP is 0.0.0.0 unless IP masking is off, so it groups by country.",
+            """
+            let window = 1d;
+            requests
+            | where isnotempty(client_CountryOrRegion)
+            | summarize firstSeen = min(timestamp), requests = countif(timestamp > ago(window)),
+                        clients = dcountif(client_IP, timestamp > ago(window)),
+                        users = make_set_if(user_AuthenticatedId, timestamp > ago(window) and isnotempty(user_AuthenticatedId), 10),
+                        operations = make_set_if(name, timestamp > ago(window), 10)
+                        by client_CountryOrRegion
+            | where firstSeen > ago(window)
+            | order by requests desc
+            """, hours: 24 * 30, alertAbove: 0),
+
+        Q(Suspicious, "Signed-in user from a new country", Logs,
+            "Existing users appearing from a country they haven't used in 30 days: possible account takeover. Needs the app to set the authenticated user id.",
+            """
+            let window = 1d;
+            let known = requests
+                | where timestamp < ago(window) and isnotempty(user_AuthenticatedId)
+                | distinct user_AuthenticatedId;
+            requests
+            | where isnotempty(user_AuthenticatedId) and isnotempty(client_CountryOrRegion)
+            | summarize firstSeen = min(timestamp), requests = countif(timestamp > ago(window)),
+                        client_IP = take_anyif(client_IP, timestamp > ago(window)),
+                        operation_Id = take_anyif(operation_Id, timestamp > ago(window))
+                        by user_AuthenticatedId, client_CountryOrRegion
+            | where firstSeen > ago(window)
+            | join kind=inner known on user_AuthenticatedId
+            | project-away user_AuthenticatedId1
+            | order by firstSeen desc
+            """, hours: 24 * 30, alertAbove: 0, severity: Severity.Error),
+
+        Q(Suspicious, "Everything from an IP address", Logs,
+            "Every request one client IP made, newest first. Paste the IP into the first line. Needs IP masking turned off on the Application Insights resource.",
+            """
+            let ip = 'paste-an-IP-here';
+            requests
+            | where client_IP == ip
+            | project timestamp, name, url, resultCode, success, duration, user_AuthenticatedId, client_CountryOrRegion, operation_Id
+            | order by timestamp desc
+            | take 1000
+            """, hours: 24 * 7),
+
+        // ---- Service Bus (Application Insights, apps using Azure.Messaging.ServiceBus) ---------------------------------
+        Q(ServiceBus, "Failed sends and receives", Logs,
+            "Calls to Service Bus that failed, per entity and operation: throttling, quota exceeded (entity full), auth or connection problems.",
+            """
+            dependencies
+            | where type has "Service Bus"
+            | extend entity = coalesce(tostring(customDimensions["message_bus.destination"]), tostring(customDimensions["messaging.destination.name"]), target)
+            | summarize calls = count(), failed = countif(success == false), resultCodes = make_set_if(resultCode, success == false, 5),
+                        operation_Id = take_anyif(operation_Id, success == false) by cloud_RoleName, entity, name
+            | where failed > 0
+            | order by failed desc
+            """, hours: 1, alertAbove: 0),
+
+        Q(ServiceBus, "Message handling failures", Logs,
+            "Messages whose handler failed, per service and entity. Each failure counts towards the delivery limit (10 by default); after that the message is dead-lettered.",
+            """
+            requests
+            | where name has "ServiceBus" or name has "ProcessMessage" or name has "ProcessSessionMessage"
+            | extend entity = coalesce(tostring(customDimensions["message_bus.destination"]), tostring(customDimensions["messaging.destination.name"]), source)
+            | summarize handled = count(), failed = countif(success == false), failureRate = round(100.0 * countif(success == false) / count(), 1),
+                        operation_Id = take_anyif(operation_Id, success == false) by cloud_RoleName, entity, name
+            | where failed > 0
+            | order by failed desc
+            """, hours: 1, alertAbove: 0),
+
+        Q(ServiceBus, "Errors that lead to dead letters", Logs,
+            "Exceptions while sending or handling messages, by type: lock lost (the handler took longer than the lock), quota exceeded, entity not found, and handler errors.",
+            """
+            exceptions
+            | where type has "ServiceBus" or outerType has "ServiceBus" or outerMessage has_any ("MessageLockLost", "SessionLockLost", "QuotaExceeded", "MessagingEntityNotFound", "dead-letter", "deadletter", "MaxDeliveryCount")
+                or operation_Name has "ProcessMessage"
+            | summarize occurrences = count(), services = make_set(cloud_RoleName, 5), message = take_any(outerMessage), operation_Id = take_any(operation_Id)
+                        by problemId, type
+            | order by occurrences desc
+            """, hours: 1),
+
+        Q(ServiceBus, "Slow message handlers", Logs,
+            "Handlers whose 95th percentile is over 30 seconds. Close to the lock duration (60 s by default) the lock is lost, the message is retried and can end up dead-lettered.",
+            """
+            requests
+            | where name has "ServiceBus" or name has "ProcessMessage" or name has "ProcessSessionMessage"
+            | extend entity = coalesce(tostring(customDimensions["message_bus.destination"]), tostring(customDimensions["messaging.destination.name"]), source)
+            | summarize handled = count(), p50 = percentile(duration, 50), p95 = percentile(duration, 95), slowest = max(duration) by cloud_RoleName, entity
+            | where p95 > 30000
+            | order by p95 desc
+            """, hours: 1, alertAbove: 0),
+
+        Q(ServiceBus, "Message flow over time", Logs,
+            "Messages sent and handled per 15 minutes, with failures, per entity: whether consumers keep up and when failures started.",
+            """
+            union
+                (dependencies | where type has "Service Bus" | extend direction = "sent", entity = coalesce(tostring(customDimensions["message_bus.destination"]), target)),
+                (requests | where name has "ServiceBus" or name has "ProcessMessage" | extend direction = "handled", entity = coalesce(tostring(customDimensions["message_bus.destination"]), source))
+            | summarize messages = count(), failed = countif(success == false) by bin(timestamp, 15m), direction, entity
+            | order by timestamp asc
+            """),
+
+        Q(ServiceBus, "Dead letters and errors per namespace", Logs,
+            "Dead-lettered messages, throttling and server errors per namespace, in 15-minute buckets. Needs the namespace's metrics (AllMetrics) sent to the Log Analytics workspace you run it against.",
+            """
+            AzureMetrics
+            | where ResourceProvider == "MICROSOFT.SERVICEBUS"
+                and MetricName in ("DeadletteredMessages", "ThrottledRequests", "ServerErrors", "UserErrors")
+            | summarize value = max(Maximum), total = sum(Total) by bin(TimeGenerated, 15m), Resource, MetricName
+            | order by TimeGenerated asc
+            """),
+
+        // ---- Azure AI Search (Log Analytics: needs the service's OperationLogs sent to the workspace) ---------------
+        Q(Search, "Search query volume and latency", Logs,
+            "Azure AI Search queries per 15 minutes with latency and failures, per service. Needs the search service's diagnostic logs in the workspace you run it against.",
+            """
+            AzureDiagnostics
+            | where ResourceProvider == "MICROSOFT.SEARCH" and OperationName == "Query.Search"
+            | summarize queries = count(), p50 = percentile(DurationMs, 50), p95 = percentile(DurationMs, 95),
+                        failed = countif(toint(resultSignature_d) >= 400) by bin(TimeGenerated, 15m), Resource
+            | order by TimeGenerated asc
+            """),
+
+        Q(Search, "Search throttling and failed queries", Logs,
+            "Search requests that failed: 503 means the service is throttling (it needs more replicas or partitions); 4xx usually means a bad query or filter.",
+            """
+            AzureDiagnostics
+            | where ResourceProvider == "MICROSOFT.SEARCH" and toint(resultSignature_d) >= 400
+            | summarize requests = count(), lastSeen = max(TimeGenerated), example = take_any(Query_s)
+                        by Resource, status = toint(resultSignature_d), OperationName, IndexName_s
+            | order by requests desc
+            """, hours: 1, alertAbove: 0),
+
+        Q(Search, "Slowest search queries", Logs,
+            "The 50 slowest search queries, with the query text and index, to find what needs tuning.",
+            """
+            AzureDiagnostics
+            | where ResourceProvider == "MICROSOFT.SEARCH" and OperationName == "Query.Search"
+            | top 50 by DurationMs desc
+            | project TimeGenerated, Resource, IndexName_s, DurationMs, Documents_d, Query_s
             """),
 
         // ---- Redis and SignalR -----------------------------------------------------------------------------------

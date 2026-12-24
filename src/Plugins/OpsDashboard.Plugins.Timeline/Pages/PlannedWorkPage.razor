@@ -1,0 +1,176 @@
+@page "/planned-work"
+@implements IDisposable
+@inject PlannedWorkService PlannedWork
+@inject SettingsService Settings
+@inject TimeProvider Time
+
+<PageHeader Title="Planned work" Description="Release windows and maintenance: new findings raised during them are held back instead of alerting.">
+    <WhatItShows>
+        <p>Planned work you've entered: what's on now, what's coming, and the last 30 days. While it's on, new findings in the
+            environments it covers are <em>held</em>: they're recorded and shown as usual (tagged "held"), but there's no
+            notification and the tray icon ignores them until @((int)PlannedWorkRules.SettleTime.TotalMinutes) minutes after it ends, so the
+            people doing the work aren't alerted about its expected blips. Anything still wrong afterwards alerts as normal.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Kept on this machine only. A finding with no environment is only held by work covering every environment. Critical findings
+            still alert unless you untick that: a real outage during the work shouldn't wait. On a held finding, <em>Notify as normal</em>
+            releases it. Planned work shows on the Overview, and its start and end on the Timeline.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <p>Nothing to run: this only changes how this app alerts you. Nothing is changed in the cloud, and checks keep running.</p>
+    </SeeItYourself>
+</PageHeader>
+
+<section class="od-form">
+    <h2>Add planned work</h2>
+    <FluentTextField @bind-Value="_title" Label="What" Placeholder="e.g. Release 4.2, database maintenance" Style="max-width: 30rem;" />
+    <div>
+        <div class="od-label">Environments (none ticked means all)</div>
+        <div class="od-toolbar">
+            @foreach (var env in Settings.Current.Environments)
+            {
+                var on = _environments.Contains(env.Name);
+                <button type="button" class="od-chip @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => Toggle(env.Name)">@env.Name</button>
+            }
+        </div>
+    </div>
+    <div class="od-toolbar">
+        <label class="od-small">Starts <input type="datetime-local" class="od-select" @bind="_start" /></label>
+        <label class="od-small">Lasts
+            <select class="od-select" @bind="_minutes">
+                <option value="30">30 minutes</option>
+                <option value="60">1 hour</option>
+                <option value="120">2 hours</option>
+                <option value="240">4 hours</option>
+                <option value="480">8 hours</option>
+                <option value="1440">1 day</option>
+            </select>
+        </label>
+    </div>
+    <FluentCheckbox @bind-Value="_letCritical" Label="Critical findings still notify" />
+    <FluentTextField @bind-Value="_note" Label="Note (optional)" Placeholder="Change ticket, who to call…" Style="max-width: 30rem;" />
+    <div class="od-actions">
+        <FluentButton Appearance="Appearance.Accent" OnClick="Add">Add</FluentButton>
+        <FluentButton OnClick="StartNow">Start now</FluentButton>
+    </div>
+    @if (_errors.Count > 0)
+    {
+        <FluentMessageBar Intent="MessageIntent.Error" AllowDismiss="false">@string.Join(" ", _errors)</FluentMessageBar>
+    }
+</section>
+
+<section>
+    <h2>Now and coming up</h2>
+    @{ var current = PlannedWork.Current(); }
+    @if (current.Count == 0)
+    {
+        <p class="od-muted">None.</p>
+    }
+    else
+    {
+        @Table(current, true)
+    }
+</section>
+
+@{ var past = PlannedWork.All().Where(w => w.End <= Now).ToList(); }
+@if (past.Count > 0)
+{
+    <section>
+        <h2>Last 30 days</h2>
+        @Table(past, false)
+    </section>
+}
+
+@code {
+    private string? _title;
+    private string? _note;
+    private DateTime _start;
+    private int _minutes = 60;
+    private bool _letCritical = true;
+    private readonly HashSet<string> _environments = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<string> _errors = [];
+
+    private DateTimeOffset Now => Time.GetUtcNow();
+
+    protected override void OnInitialized()
+    {
+        _start = NextQuarterHour();
+        PlannedWork.Changed += OnChanged;
+    }
+
+    private DateTime NextQuarterHour()
+    {
+        var local = Time.GetLocalNow().DateTime;
+        var rounded = new DateTime(local.Year, local.Month, local.Day, local.Hour, local.Minute / 15 * 15, 0).AddMinutes(15);
+        return rounded;
+    }
+
+    private void Toggle(string name)
+    {
+        if (!_environments.Remove(name))
+            _environments.Add(name);
+    }
+
+    private void StartNow() => Save(Time.GetUtcNow());
+
+    private void Add()
+    {
+        var offset = Time.LocalTimeZone.GetUtcOffset(_start);
+        Save(new DateTimeOffset(DateTime.SpecifyKind(_start, DateTimeKind.Unspecified), offset));
+    }
+
+    private void Save(DateTimeOffset start)
+    {
+        _errors = PlannedWork.Save(new PlannedWork
+        {
+            Title = _title ?? "",
+            Environments = _environments.ToList(),
+            Start = start,
+            End = start.AddMinutes(_minutes),
+            LetCriticalThrough = _letCritical,
+            Note = string.IsNullOrWhiteSpace(_note) ? null : _note.Trim(),
+        });
+        if (_errors.Count > 0)
+            return;
+        _title = null;
+        _note = null;
+        _start = NextQuarterHour();
+    }
+
+    private RenderFragment Table(IReadOnlyList<PlannedWork> work, bool actions) =>
+        @<table class="od-table">
+            <thead><tr><th>What</th><th>Where</th><th>From</th><th>Until</th><th>Critical</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var w in work)
+                {
+                    <tr>
+                        <td>@w.Title
+                            @if (w.IsActive(Now)) { <span class="od-tag warn">on now</span> }
+                            @if (w.Note is not null) { <div class="od-muted od-small">@w.Note</div> }
+                        </td>
+                        <td class="od-small">@w.Where</td>
+                        <td class="od-small">@w.Start.ToLocalTime().ToString("ddd d MMM HH:mm")</td>
+                        <td class="od-small">@w.End.ToLocalTime().ToString("ddd d MMM HH:mm")</td>
+                        <td class="od-small">@(w.LetCriticalThrough ? "notify" : "held")</td>
+                        <td>
+                            @if (actions)
+                            {
+                                @if (w.IsActive(Now))
+                                {
+                                    <FluentButton Appearance="Appearance.Lightweight" OnClick="() => PlannedWork.End(w.Id)">End now</FluentButton>
+                                }
+                                else
+                                {
+                                    <FluentButton Appearance="Appearance.Lightweight" OnClick="() => PlannedWork.Delete(w.Id)">Delete</FluentButton>
+                                }
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => PlannedWork.Changed -= OnChanged;
+}

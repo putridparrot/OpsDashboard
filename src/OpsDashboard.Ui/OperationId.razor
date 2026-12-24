@@ -1,0 +1,41 @@
+@* An operation (trace) id: copy it, open its calls, or investigate it. *@
+@inject IJSRuntime JS
+
+<span class="od-opid">
+    <code title="Operation id">@Short</code>
+    <FluentButton Appearance="Appearance.Stealth" OnClick="CopyAsync"
+                  Title="@(_copied ? "Copied" : "Copy the operation id")" aria-label="@(_copied ? "Copied" : "Copy the operation id")"
+                  IconStart="@(_copied ? new Icons.Regular.Size16.Checkmark() : new Icons.Regular.Size16.Copy())" />
+    @if (!string.IsNullOrEmpty(Environment))
+    {
+        <a href="@($"transaction/{Uri.EscapeDataString(Id)}?env={Uri.EscapeDataString(Environment)}")" title="Every call in this operation, as a timeline">Calls</a>
+        <a href="@($"investigate?env={Uri.EscapeDataString(Environment)}&op={Uri.EscapeDataString(Id)}")" title="Where it went wrong, how widespread, what changed before">Investigate</a>
+    }
+</span>
+
+@code {
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+
+    /// <summary>The environment's name; without it only Copy is offered.</summary>
+    [Parameter] public string? Environment { get; set; }
+
+    /// <summary>Show the whole id rather than its first 8 characters.</summary>
+    [Parameter] public bool Full { get; set; }
+
+    private bool _copied;
+
+    private string Short => Full || Id.Length <= 12 ? Id : Id[..8] + "…";
+
+    private async Task CopyAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", Id);
+            _copied = true;
+        }
+        catch (JSException)
+        {
+            _copied = false;
+        }
+    }
+}

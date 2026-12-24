@@ -1,0 +1,106 @@
+@page "/transaction/{OperationId}"
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject TelemetryService Telemetry
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="Operation calls" Description="Every request, dependency call, exception and log line in one operation, on one timeline.">
+    <WhatItShows>
+        <p>The whole operation (one trace): each call nested under the call that made it, when it started relative to the first, how long it
+            took and what it returned. Failed calls are marked, and the likely origin of the failure is highlighted: the deepest failed call
+            that isn't just passing on a failure from below it, preferring a failed dependency over the exception it caused.</p>
+        <p>Informational log lines are hidden until you ask for them; error logs are always shown.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>One read-only query per telemetry resource in the environment (Application Insights on Azure), looking back 30 days unless the
+            time is known. A service that samples its telemetry may have dropped some of the calls.
+            For where it went wrong, how widespread it is and what changed before, use Investigate.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in _data.Value?.Commands ?? [])
+        {
+            <CommandBlock Command="@command" />
+        }
+    </SeeItYourself>
+</PageHeader>
+
+<p>
+    <OperationId Id="@OperationId" Full="true" />
+    @if (Environment is { } env)
+    {
+        <span class="od-muted"> in @env.Name · </span>
+        <a href="@($"investigate?env={Uri.EscapeDataString(env.Name)}&op={Uri.EscapeDataString(OperationId)}")">Investigate</a>
+    }
+</p>
+
+@if (Environment is null)
+{
+    <p class="od-muted">Unknown environment “@EnvParameter”.</p>
+}
+else
+{
+    <RefreshBar Data="_data" PageKey="transaction" OnRefresh="RefreshAsync" />
+    <BlindSpotList Items="_data.BlindSpots" />
+    @if (_data.Value is { } calls)
+    {
+        @if (calls.Calls.Count == 0)
+        {
+            <p class="od-muted">No telemetry was found for this operation. It may have been sampled out or be outside the retention period.</p>
+        }
+        else
+        {
+            var root = CallAnalyzer.FindRootCause(calls.Calls);
+            @if (root is not null)
+            {
+                <p class="od-summary bad">Likely origin: @CallAnalyzer.DescribeFailure(root).</p>
+            }
+            <CallWaterfall Calls="calls.Calls" RootCause="root" />
+        }
+    }
+}
+
+@code {
+    [Parameter] public string OperationId { get; set; } = "";
+
+    [SupplyParameterFromQuery(Name = "env")] public string? EnvParameter { get; set; }
+
+    public sealed record OperationCalls(IReadOnlyList<CallRecord> Calls, IReadOnlyList<string> Commands);
+
+    private PageData<OperationCalls> _data = new();
+    private readonly CancellationTokenSource _leaving = new();
+
+    private EnvironmentDefinition? Environment => EnvParameter is { Length: > 0 } name
+        ? Settings.Current.Environments.FirstOrDefault(e => e.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+        : Settings.SelectedEnvironments().FirstOrDefault();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _data = Cache.Get<OperationCalls>($"transaction|{EnvParameter}|{OperationId}");
+        if (!_data.HasValue && Environment is not null)
+            await RefreshAsync();
+    }
+
+    private Task RefreshAsync()
+    {
+        if (Environment is not { } env)
+            return Task.CompletedTask;
+        var op = OperationId;
+        return _data.RefreshAsync(
+            async ct =>
+            {
+                var result = await Telemetry.GetCallsAsync(env, op, null, ct);
+                return new PageLoad<OperationCalls>(new OperationCalls(result.Value, result.Commands), result.BlindSpots);
+            },
+            ex => Explanations.Explain(ex, "Reading the operation's telemetry"),
+            Time,
+            _leaving.Token);
+    }
+
+    public void Dispose()
+    {
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

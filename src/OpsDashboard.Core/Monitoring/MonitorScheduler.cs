@@ -11,6 +11,7 @@ public sealed class MonitorScheduler(
     IEnumerable<IMonitorTask> tasks,
     FindingService findings,
     CheckRunStore runs,
+    BlindSpotHistory gaps,
     SettingsService settings,
     ExplanationEngine explanations,
     TimeProvider time,
@@ -43,7 +44,7 @@ public sealed class MonitorScheduler(
         try
         {
             var result = await task.RunAsync(new MonitorContext(settings.Current.Environments, started), cancellationToken);
-            findings.ApplyCheckResult(task.Id, result.Findings);
+            findings.ApplyCheckResult(task.Id, result.Findings, result.BlindSpots);
             run = new CheckRun(task.Id, task.Name, started, time.GetUtcNow() - started, true, result.Findings.Count, result.BlindSpots);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -62,6 +63,7 @@ public sealed class MonitorScheduler(
         }
 
         runs.Save(run);
+        gaps.Record(run);
         Changed?.Invoke();
         return run;
     }

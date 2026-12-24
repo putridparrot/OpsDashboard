@@ -1,0 +1,13 @@
+<div class="od-tile od-tile-@Severity @(Count == 0 ? "zero" : "")">
+    <span class="od-tile-count">@Count.ToString("N0")</span>
+    <span class="od-tile-label">@Label</span>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+
+    [Parameter] public long Count { get; set; }
+
+    /// <summary>critical, error, warning or info.</summary>
+    [Parameter] public string Severity { get; set; } = "info";
+}

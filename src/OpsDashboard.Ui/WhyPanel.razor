@@ -27,6 +27,10 @@
                 </ul>
             </section>
         }
+        @if (why.Diagnosis is { Dependencies.Count: > 0 } diagnosis)
+        {
+            <LikelyCause Diagnosis="diagnosis" />
+        }
         @if (why.Command is { } command)
         {
             <section>

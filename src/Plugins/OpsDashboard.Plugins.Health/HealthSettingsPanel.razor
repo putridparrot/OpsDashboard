@@ -1,0 +1,84 @@
+@* Thresholds for expiry, message queues, background jobs and alerts. Saved with the app's settings, so exported and imported with them. *@
+@inject SettingsService Settings
+
+<div class="od-form">
+    <h3>Expiry</h3>
+    <label>Warn this many days before something expires
+        <input type="number" class="od-select" min="1" max="365" @bind="_s.WarnDays" />
+    </label>
+    <label>An error this many days before
+        <input type="number" class="od-select" min="0" max="365" @bind="_s.ErrorDays" />
+    </label>
+    <FluentCheckbox @bind-Value="_s.IncludeAccountWide" Label="Include your own app registrations' secrets and certificates" />
+    <FluentTextArea @bind-Value="_hosts" Rows="4" Label="Also check the TLS certificate of these hosts (one per line, e.g. api.example.com or host:8443)" Style="width: 100%;" />
+    <p class="od-small od-muted">The hosts of https health checks in the service catalogue are checked too.</p>
+
+    <h3>Message queues</h3>
+    <label>Flag dead letters above
+        <input type="number" class="od-select" min="0" @bind="_s.DeadLetterThreshold" />
+    </label>
+    <label>Flag a backlog once at least this many messages wait…
+        <input type="number" class="od-select" min="1" @bind="_s.BacklogThreshold" />
+    </label>
+    <label>…and it has grown this many checks in a row (15 minutes apart)
+        <input type="number" class="od-select" min="2" max="20" @bind="_s.GrowingChecks" />
+    </label>
+
+    <h3>Background jobs and alerts</h3>
+    <label>Read job runs from the last this many hours
+        <input type="number" class="od-select" min="1" max="336" @bind="_s.JobLookbackHours" />
+    </label>
+    <label>Show alerts from the last this many days
+        <input type="number" class="od-select" min="1" max="30" @bind="_s.AlertDays" />
+    </label>
+
+    <div class="od-actions">
+        <FluentButton Appearance="Appearance.Accent" OnClick="Save">Save</FluentButton>
+        <FluentButton OnClick="Reset">Defaults</FluentButton>
+    </div>
+    @if (_saved)
+    {
+        <p class="od-muted od-small">Saved. The checks use it from their next run; refresh the page to apply it here.</p>
+    }
+</div>
+
+@code {
+    private HealthSettings _s = new();
+    private string? _hosts;
+    private bool _saved;
+
+    protected override void OnInitialized() => Load(Settings.Plugin<HealthSettings>(HealthPlugin.PluginId));
+
+    private void Load(HealthSettings s)
+    {
+        _s = s;
+        _hosts = string.Join(Environment.NewLine, s.TlsHosts);
+    }
+
+    private void Reset()
+    {
+        Load(new HealthSettings());
+        _saved = false;
+    }
+
+    private void Save()
+    {
+        var edited = _s;
+        var hosts = (_hosts ?? "").Split(['\n', '\r', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        Settings.UpdatePlugin<HealthSettings>(HealthPlugin.PluginId, s =>
+        {
+            s.WarnDays = Math.Clamp(edited.WarnDays, 1, 365);
+            s.ErrorDays = Math.Clamp(edited.ErrorDays, 0, s.WarnDays);
+            s.IncludeAccountWide = edited.IncludeAccountWide;
+            s.TlsHosts = hosts;
+            s.DeadLetterThreshold = Math.Max(0, edited.DeadLetterThreshold);
+            s.BacklogThreshold = Math.Max(1, edited.BacklogThreshold);
+            s.GrowingChecks = Math.Clamp(edited.GrowingChecks, 2, 20);
+            s.JobLookbackHours = Math.Clamp(edited.JobLookbackHours, 1, 336);
+            s.AlertDays = Math.Clamp(edited.AlertDays, 1, 30);
+        });
+        Load(Settings.Plugin<HealthSettings>(HealthPlugin.PluginId));
+        _saved = true;
+    }
+}

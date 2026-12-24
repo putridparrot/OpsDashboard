@@ -1,0 +1,121 @@
+@* "Who owns this": a service's catalogue entry (owner, team, on-call, repository, runbook, links), editable in place.
+   The catalogue is the app's own data, saved with the settings; nothing in the cloud changes. *@
+@using OpsDashboard.Core.Catalog
+@implements IDisposable
+@inject ServiceCatalogService Catalog
+
+<section class="od-owner" aria-label="Who owns this">
+    <h3>Who owns this</h3>
+    @if (_editing is { } e)
+    {
+        <div class="od-form">
+            <FluentTextField @bind-Value="e.Owner" Label="Owner" Placeholder="A person" />
+            <FluentTextField @bind-Value="e.Team" Label="Team" />
+            <FluentTextField @bind-Value="e.OnCall" Label="On-call" Placeholder="A rota, channel or phone number" />
+            <FluentTextField @bind-Value="e.Repository" Label="Repository URL" Placeholder="https://dev.azure.com/org/project/_git/repo" />
+            <FluentTextField @bind-Value="e.Runbook" Label="Runbook URL" />
+            <FluentTextField @bind-Value="_aliases" Label="Also known as" Placeholder="Other names, comma separated: workload, host name…" />
+            <FluentTextArea @bind-Value="_links" Label="Links" Placeholder="One per line: Title | https://…" Rows="3" />
+            <FluentTextArea @bind-Value="e.Notes" Label="Notes" Rows="3" />
+            <div class="od-actions">
+                <FluentButton Appearance="Appearance.Accent" OnClick="Save">Save</FluentButton>
+                <FluentButton OnClick="() => _editing = null">Cancel</FluentButton>
+            </div>
+        </div>
+    }
+    else if (_entry is { HasOwnership: true } s)
+    {
+        <dl class="od-facts">
+            @Fact("Owner", s.Owner)
+            @Fact("Team", s.Team)
+            @Fact("On-call", s.OnCall)
+            @if (!string.IsNullOrWhiteSpace(s.Repository))
+            {
+                <dt>Repository</dt><dd><ExternalLink Url="@s.Repository">@s.Repository</ExternalLink></dd>
+            }
+            @if (!string.IsNullOrWhiteSpace(s.Runbook))
+            {
+                <dt>Runbook</dt><dd><ExternalLink Url="@s.Runbook">@s.Runbook</ExternalLink></dd>
+            }
+            @foreach (var link in s.Links)
+            {
+                <dt>@link.Title</dt><dd><ExternalLink Url="@link.Url">@link.Url</ExternalLink></dd>
+            }
+            @if (s.Aliases.Count > 0)
+            {
+                <dt>Also known as</dt><dd>@string.Join(", ", s.Aliases)</dd>
+            }
+        </dl>
+        @if (!string.IsNullOrWhiteSpace(s.Notes))
+        {
+            <p class="od-small">@s.Notes</p>
+        }
+        <FluentButton Appearance="Appearance.Lightweight" OnClick="Edit">Edit</FluentButton>
+    }
+    else
+    {
+        <p class="od-muted od-small">Nobody is recorded for @ServiceName yet. Add an owner, team, on-call, repository and runbook, so they're to
+            hand next time it breaks. They're kept with your settings and exported with them.</p>
+        <FluentButton Appearance="Appearance.Lightweight" OnClick="Edit">Add owner details</FluentButton>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string ServiceName { get; set; } = "";
+
+    private ServiceInfo? _entry;
+    private ServiceInfo? _editing;
+    private string? _aliases;
+    private string? _links;
+
+    protected override void OnInitialized() => Catalog.Changed += OnChanged;
+
+    protected override void OnParametersSet()
+    {
+        _entry = Catalog.Find(ServiceName);
+        _editing = null;
+    }
+
+    private void Edit()
+    {
+        _editing = ServiceCatalogService.Copy(_entry) ?? new ServiceInfo { Name = ServiceName };
+        _aliases = string.Join(", ", _editing.Aliases);
+        _links = string.Join("\n", _editing.Links.Select(l => $"{l.Title} | {l.Url}"));
+    }
+
+    private void Save()
+    {
+        if (_editing is not { } e)
+            return;
+        e.Aliases = (_aliases ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(a => !a.Equals(e.Name, StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        e.Links = ParseLinks(_links);
+        Catalog.Save(e);
+        _editing = null;
+        _entry = Catalog.Find(ServiceName);
+    }
+
+    /// <summary>"Title | URL" per line; a bare URL is its own title.</summary>
+    private static List<ServiceLink> ParseLinks(string? text) =>
+        (text ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(line => line.Split('|', 2, StringSplitOptions.TrimEntries))
+            .Select(parts => parts.Length == 2 ? new ServiceLink(parts[0], parts[1]) : new ServiceLink(parts[0], parts[0]))
+            .Where(l => l.Url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+    private static RenderFragment Fact(string label, string? value) => @<text>
+        @if (!string.IsNullOrWhiteSpace(value))
+        {
+            <dt>@label</dt><dd>@value</dd>
+        }
+    </text>;
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        if (_editing is null)
+            _entry = Catalog.Find(ServiceName);
+        StateHasChanged();
+    });
+
+    public void Dispose() => Catalog.Changed -= OnChanged;
+}

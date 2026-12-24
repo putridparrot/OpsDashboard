@@ -1,0 +1,99 @@
+@* The likely cause read from error text (a finding's detail, log lines): the exception and where it came from, the
+   recognised error codes, what kind of failure it is, and the cloud resources it was trying to reach, looked up live. *@
+@using OpsDashboard.Core.Explanations
+@inject ErrorInsightService Insights
+@inject SettingsService Settings
+
+@if (_diagnosis is { } d)
+{
+    <section class="od-likely" aria-label="Likely cause">
+        @if (d.ExceptionType is not null || d.Known.Count > 0 || d.Kind != FailureKind.Unknown)
+        {
+            <div class="od-label">Likely cause</div>
+        }
+        @if (d.ExceptionType is not null)
+        {
+            <p><code>@d.ShortType</code> @d.Message
+                @if (d.Location is { } location)
+                {
+                    <span class="od-muted"> · in @location</span>
+                }
+            </p>
+        }
+        @foreach (var known in d.Known)
+        {
+            <p><strong>@known.Code</strong>: @known.Meaning</p>
+        }
+        @if (d.Kind != FailureKind.Unknown && d.Known.Count == 0)
+        {
+            <p>@ErrorInsights.Advice(d.Kind, d.Dependencies.FirstOrDefault())</p>
+        }
+        @if (d.Dependencies.Count > 0)
+        {
+            <div class="od-label">What it was reaching</div>
+            <ul class="od-plain">
+                @foreach (var dep in d.Dependencies)
+                {
+                    var resource = _resources.FirstOrDefault(r => r.Dependency.Host == dep.Host);
+                    <li>
+                        <code>@dep.Host@(dep.Port is { } port ? $":{port}" : "")</code> · @dep.Service
+                        @if (dep.KubeService is { } svc)
+                        {
+                            <span class="od-muted"> (Service @svc.Service in @svc.Namespace)</span>
+                        }
+                        @if (resource is not null)
+                        {
+                            <span> · @resource.Name in @resource.Container</span>
+                            <PortalLink Provider="@resource.Provider" ResourceId="@resource.Id" />
+                            @if (!string.IsNullOrEmpty(resource.Health))
+                            {
+                                <span class="od-tag @(resource.Health == "Available" ? "" : "warn")" title="@resource.HealthSummary">@resource.Health</span>
+                            }
+                            @if (string.Equals(resource.PublicNetworkAccess, "Disabled", StringComparison.OrdinalIgnoreCase))
+                            {
+                                <span class="od-muted od-small"> · private only (@resource.PrivateEndpoints private endpoint(s)): callers need a network path to it</span>
+                            }
+                        }
+                        else if (dep.Provider is not null && _looked)
+                        {
+                            <span class="od-muted od-small"> · not found in your environments' scopes</span>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+}
+
+@code {
+    /// <summary>Error text to read, e.g. a finding's detail.</summary>
+    [Parameter] public string? Text { get; set; }
+
+    /// <summary>When set, only explain text that's a problem at this severity (see <see cref="ErrorWording.ForFinding"/>).</summary>
+    [Parameter] public Severity? Severity { get; set; }
+
+    /// <summary>An existing diagnosis, instead of <see cref="Text"/>.</summary>
+    [Parameter] public ErrorDiagnosis? Diagnosis { get; set; }
+
+    private ErrorDiagnosis? _diagnosis;
+    private IReadOnlyList<DependencyResource> _resources = [];
+    private bool _looked;
+    private string? _lastKey;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var key = $"{Severity}|{Text}|{Diagnosis?.Signature}";
+        if (key == _lastKey)
+            return;
+        _lastKey = key;
+        _resources = [];
+        _looked = false;
+        _diagnosis = Diagnosis
+            ?? (Severity is { } severity ? Insights.ForFinding(severity, Text) : Insights.Diagnose(Text) is { HasFindings: true } d ? d : null);
+        if (_diagnosis is { } diagnosis && diagnosis.Dependencies.Any(x => x.Provider is not null))
+        {
+            _resources = await Insights.FindResourcesAsync(diagnosis, Settings.Current.Environments, CancellationToken.None);
+            _looked = true;
+        }
+    }
+}

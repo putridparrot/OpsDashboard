@@ -1,10 +1,12 @@
 using OpsDashboard.Core.Model;
+using OpsDashboard.Core.Planning;
+using OpsDashboard.Core.Settings;
 using OpsDashboard.Core.Storage;
 
 namespace OpsDashboard.Core.Findings;
 
 /// <summary>Findings raised by background checks. Muting and resolving are local only.</summary>
-public sealed class FindingService(FindingStore store, TimeProvider time)
+public sealed class FindingService(FindingStore store, TimeProvider time, SettingsService? settings = null, PlannedWorkService? plannedWork = null)
 {
     public event Action? Changed;
 
@@ -16,9 +18,27 @@ public sealed class FindingService(FindingStore store, TimeProvider time)
 
     public IReadOnlyList<Finding> Open() => All().Where(f => f.Status == FindingStatus.Open).ToList();
 
-    public void ApplyCheckResult(string checkId, IReadOnlyList<FindingReport> reports)
+    /// <summary>Open findings that aren't held back by planned work: what notifications and the tray icon go by.</summary>
+    public IReadOnlyList<Finding> Alerting()
     {
-        var changed = FindingReconciler.Reconcile(checkId, store.ForCheck(checkId), reports, time.GetUtcNow());
+        var now = time.GetUtcNow();
+        return Open().Where(f => !f.IsHeld(now)).ToList();
+    }
+
+    public Finding? Get(string key) => store.Get(key);
+
+    public void ApplyCheckResult(string checkId, IReadOnlyList<FindingReport> reports, IReadOnlyList<BlindSpot>? blindSpots = null)
+    {
+        var findings = settings?.Current.Findings ?? new FindingSettings();
+        var options = new ReconcileOptions
+        {
+            AutoClear = findings.AutoClear,
+            ClearAfter = TimeSpan.FromMinutes(Math.Max(0, findings.ClearAfterMinutes)),
+            BlindSpots = blindSpots ?? [],
+            EnvironmentNames = settings?.Current.Environments.Select(e => e.Name).ToList() ?? [],
+            PlannedWork = plannedWork?.Active() ?? [],
+        };
+        var changed = FindingReconciler.Reconcile(checkId, store.ForCheck(checkId), reports, time.GetUtcNow(), options);
         if (changed.Count == 0)
             return;
         store.Save(changed);
@@ -30,6 +50,18 @@ public sealed class FindingService(FindingStore store, TimeProvider time)
     public void Resolve(string key) => SetStatus(key, FindingStatus.Resolved);
 
     public void Reopen(string key) => SetStatus(key, FindingStatus.Open);
+
+    /// <summary>Stops holding a finding back (e.g. the planned work turned into a real problem).</summary>
+    public void Release(string key)
+    {
+        if (store.Get(key) is not { HeldUntil: not null } finding)
+            return;
+        store.Save([finding with { HeldUntil = null, HeldFor = null }]);
+        Changed?.Invoke();
+    }
+
+    /// <summary>Lets listeners re-evaluate, e.g. when held findings' hold has run out.</summary>
+    public void Touch() => Changed?.Invoke();
 
     private void SetStatus(string key, FindingStatus status)
     {

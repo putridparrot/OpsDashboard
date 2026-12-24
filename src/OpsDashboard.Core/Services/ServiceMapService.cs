@@ -59,7 +59,7 @@ public sealed class ServiceMapService(IEnumerable<IServiceMapProvider> providers
 }
 
 /// <summary>Background check: services that are failing or have gone silent, and calls between them that are failing or slow.</summary>
-public sealed class ServicesCheck(ServiceMapService services) : IMonitorTask
+public sealed class ServicesCheck(ServiceMapService services, Catalog.ServiceCatalogService catalog) : IMonitorTask
 {
     public string Id => "core.services";
 
@@ -75,7 +75,7 @@ public sealed class ServicesCheck(ServiceMapService services) : IMonitorTask
             return MonitorResult.Empty;
 
         var result = await services.GetAsync(context.Environments, ServiceMapService.DefaultWindow, cancellationToken);
-        return new MonitorResult(Findings(result.Map), result.BlindSpots);
+        return new MonitorResult(Findings(result.Map.WithoutHidden(catalog.HiddenNames())), result.BlindSpots);
     }
 
     internal static IReadOnlyList<FindingReport> Findings(ServiceMap map)

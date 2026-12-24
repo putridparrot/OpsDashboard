@@ -1,0 +1,372 @@
+@page "/releases"
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject ReleaseService Releases
+@inject TelemetryService Telemetry
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="Releases" Description="New versions of each service, whether each one made things worse, and what runs where." ShowEnvironments="true">
+    <WhatItShows>
+        <p><strong>What runs where</strong>: the version each service runs in each environment: the one serving most requests in the last 30
+            minutes, or failing that the one seen last. A marked cell runs a different version from most of its row, e.g. a release that has
+            reached test but not prod.</p>
+        <p><strong>Releases</strong>: versions that appeared in the last 90 days while the app was watching. Failures and P95 read old version →
+            new version. A release made things <em>worse</em> when, against the old version in the hour before:</p>
+        <ul>
+            <li>the failure rate at least doubled, up 1 point or more, with 5 or more failures (an error from 5 points);</li>
+            <li>the P95 response time rose by half and by at least 200 ms (an error at 3 times);</li>
+            <li>exceptions per 1,000 requests more than doubled, with 10 or more;</li>
+            <li>an exception type not seen in the 7 days before appeared 3 or more times (an error from 50);</li>
+            <li>calls to one target fail at least 5 points more often, with 5 or more failures (an error from 25 points).</li>
+        </ul>
+        <p>The first three need @ReleaseAnalyzer.MinRequests requests on the new version. Otherwise it's <em>watching</em> for an hour, then <em>healthy</em>, or
+            <em>too little traffic</em>.</p>
+        <p><strong>Deployment history</strong>: what the hosting platform itself recorded in the last 7 days (on Azure, App Service for Function Apps
+            and Web Apps), including failed deployments and slot swaps. It works for services that don't report a version. A redeploy of the
+            same commit changes no code: usually a re-run or a scheduled pipeline.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>A service's version is the one it sends with its telemetry (Application Insights' <code>application_Version</code>). A new one appearing is a
+            release; the older one taking over again is a rollback. The first check looks back 3 days. The background "Releases" check runs
+            every 10 minutes and raises a finding for a release that made things worse.</p>
+        <p>Reader (or Monitoring Reader) on the telemetry resources is enough, and Reader on the apps for their deployment history. What started a
+            pipeline comes from Azure DevOps with the same sign-in. Read-only throughout; releases are kept on this machine.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in _data.Value?.Commands ?? [])
+        {
+            <CommandBlock Command="@command" />
+        }
+    </SeeItYourself>
+</PageHeader>
+
+<div class="od-toolbar">
+    <FluentSearch @bind-Value="_state.Text" Immediate="true" Placeholder="Service or version…" Style="min-width: 18rem;" />
+    <FluentCheckbox @bind-Value="_state.OnlyProblems" Label="Only problems and rollbacks" />
+</div>
+
+<RefreshBar Data="_data" PageKey="releases" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="_data.BlindSpots" />
+
+@if (_environments.Count == 0)
+{
+    <p class="od-muted">Pick an environment above.</p>
+}
+else
+{
+    @if (_rows.Count > 0)
+    {
+        <section>
+            <h2>What runs where</h2>
+            <div class="od-result">
+                <table class="od-table">
+                    <thead>
+                        <tr>
+                            <th>Service</th>
+                            @foreach (var env in _environments)
+                            {
+                                <th>@env.Name</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in _rows.Where(r => Matches(r.Service, r.Cells.Values.Select(c => c.Version))))
+                        {
+                            <tr>
+                                <td>@row.Service</td>
+                                @foreach (var env in _environments)
+                                {
+                                    <td>
+                                        @if (row.Cells.TryGetValue(env.Id, out var cell))
+                                        {
+                                            <span class="@(cell.Differs && row.Cells.Count > 1 ? "od-differs" : "")" title="@(cell.Differs && row.Cells.Count > 1 ? "Not the version most environments run" : null)">
+                                                @if (cell.Release is { } release)
+                                                {
+                                                    <a href="@release.Href"><code>@cell.Version</code></a>
+                                                }
+                                                else
+                                                {
+                                                    <code>@cell.Version</code>
+                                                }
+                                            </span>
+                                            @if (cell.Release is { } r)
+                                            {
+                                                <div class="od-small od-muted">
+                                                    @TimeText.Ago(r.DetectedAt, Time.GetUtcNow())
+                                                    @if (r.Status == ReleaseStatus.Degraded)
+                                                    {
+                                                        <span class="od-bad"> · worse</span>
+                                                    }
+                                                </div>
+                                            }
+                                        }
+                                        else
+                                        {
+                                            <span class="od-muted" title="It sent no requests to this environment's telemetry in the last 3 days">–</span>
+                                        }
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+    @if (_unversioned.Count > 0)
+    {
+        <p class="od-small od-muted">Not reporting a version, so not compared: @string.Join(", ", _unversioned.Take(12))@(_unversioned.Count > 12 ? $" and {_unversioned.Count - 12} more" : "").
+            Set the application version in their telemetry setup (e.g. to the build number).</p>
+    }
+
+    <section>
+        <h2>Releases</h2>
+        @{ var shown = _releases.Where(r => Matches(r.Service, [r.Version]) && (!_state.OnlyProblems || r.Status == ReleaseStatus.Degraded || r.IsRollback)).ToList(); }
+        @if (shown.Count == 0)
+        {
+            <p class="od-muted">@(_releases.Count > 0 ? "None match." : _data.IsRefreshing ? "Looking…" : "None spotted yet. New versions appear here as services start reporting them.")</p>
+        }
+        else
+        {
+            <table class="od-table">
+                <thead><tr><th>When</th><th>Service</th><th>Version</th><th>Verdict</th><th>Failures</th><th>P95</th><th class="od-number">New exceptions</th><th>Environment</th></tr></thead>
+                <tbody>
+                    @foreach (var r in shown.Take(MaxShown))
+                    {
+                        <tr>
+                            <td class="od-small" title="@TimeText.Ago(r.DetectedAt, Time.GetUtcNow())">@r.DetectedAt.ToLocalTime().ToString("dd MMM HH:mm")</td>
+                            <td><a href="@r.Href">@r.Service</a></td>
+                            <td><code>@r.Version</code>@if (r.PreviousVersion is { } previous) { <div class="od-small od-muted">was @previous</div> }</td>
+                            <td>
+                                <ReleaseStatusTag Release="r" />
+                                @if (r.Regressions.Count > 0)
+                                {
+                                    <div class="od-small">@r.Regressions[0].Title@(r.Regressions.Count > 1 ? $" and {r.Regressions.Count - 1} more" : "")</div>
+                                }
+                            </td>
+                            @if (r.Metrics is { } m)
+                            {
+                                <td>@ReleaseAnalyzer.Pct(m.Before.FailurePct) → <strong>@ReleaseAnalyzer.Pct(m.After.FailurePct)</strong></td>
+                                <td>@ReleaseAnalyzer.Ms(m.Before.P95Ms) → <strong>@ReleaseAnalyzer.Ms(m.After.P95Ms)</strong></td>
+                                <td class="od-number">@(m.Exceptions.Count(e => e.IsNew) is > 0 and var n ? n : "")</td>
+                            }
+                            else
+                            {
+                                <td class="od-muted">–</td><td class="od-muted">–</td><td></td>
+                            }
+                            <td class="od-small">@r.EnvironmentName</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            @if (shown.Count > MaxShown)
+            {
+                <p class="od-muted od-small">The latest @MaxShown of @shown.Count. Search to narrow them.</p>
+            }
+        }
+    </section>
+
+    @if (Releases.HasHistoryProviders && _data.Value is { } view)
+    {
+        var deployments = view.Deployments.Where(d => Matches(d.App, [d.BuildNumber ?? "", d.CommitId ?? ""]) && (!_state.OnlyProblems || !d.Succeeded)).ToList();
+        <section>
+            <h2>Deployment history, last 7 days</h2>
+            @if (deployments.Count == 0)
+            {
+                <p class="od-muted">@(view.Deployments.Count > 0 ? "None match." : "Nothing recorded by the hosting platform.")</p>
+            }
+            else
+            {
+                <table class="od-table">
+                    <thead><tr><th>When</th><th>What</th><th>Details</th><th>Environment</th></tr></thead>
+                    <tbody>
+                        @foreach (var d in deployments.Take(MaxShown))
+                        {
+                            <tr class="@(d.Succeeded ? "" : "od-row-bad")">
+                                <td class="od-small">@d.At.ToLocalTime().ToString("dd MMM HH:mm")</td>
+                                <td>
+                                    @if ((d.BuildUrl ?? d.Url) is { } url)
+                                    {
+                                        <ExternalLink Url="@url">@d.Title</ExternalLink>
+                                    }
+                                    else
+                                    {
+                                        @d.Title
+                                    }
+                                    <div class="od-small od-muted">@d.Kind</div>
+                                </td>
+                                <td class="od-small">
+                                    @d.Detail
+                                    @if (!d.Succeeded)
+                                    {
+                                        <div><button type="button" class="od-link" @onclick="() => ExplainAsync(d)">Why did it fail?</button></div>
+                                    }
+                                </td>
+                                <td class="od-small">@d.EnvironmentName</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </section>
+    }
+}
+
+<Flyout @bind-Open="_failureOpen" Title="@(_failed?.Title ?? "")">
+    @if (_failed is { } failed)
+    {
+        <p class="od-muted">@failed.At.ToLocalTime().ToString("ddd dd MMM HH:mm") · @failed.EnvironmentName · @failed.Kind</p>
+        @if (_failure is { } failure)
+        {
+            <section>
+                <h3>@failure.Why.Summary</h3>
+                <p>@failure.Why.LikelyCause</p>
+                <h3>What to check</h3>
+                <ul>
+                    @foreach (var step in failure.Why.WhatToCheck)
+                    {
+                        <li>@step</li>
+                    }
+                </ul>
+            </section>
+            @if (failure.Log.Count > 0)
+            {
+                <section><h3>Its log</h3><pre class="od-pre">@string.Join("\n", failure.Log)</pre></section>
+            }
+            else
+            {
+                <p class="od-muted od-small">There's no log for this deployment, or it couldn't be read.</p>
+            }
+            @if (failure.Why.Command is { } command)
+            {
+                <section><h3>See it yourself</h3><CommandBlock Command="@command" /></section>
+            }
+        }
+        else if (_failureProblem is not null)
+        {
+            <WhyPanel Explanation="_failureProblem" Open="true" />
+        }
+        else
+        {
+            <FluentProgressRing Width="20px" />
+        }
+    }
+</Flyout>
+
+@code {
+    private const int MaxShown = 100;
+
+    private sealed class ReleasesState
+    {
+        public string? Text { get; set; }
+        public bool OnlyProblems { get; set; }
+    }
+
+    private sealed record ReleasesView(IReadOnlyList<AppDeployment> Deployments, IReadOnlyList<string> Commands);
+
+    private PageData<ReleasesView> _data = new();
+    private ReleasesState _state = default!;
+    private readonly CancellationTokenSource _leaving = new();
+    private IReadOnlyList<EnvironmentDefinition> _environments = [];
+    private IReadOnlyList<Release> _releases = [];
+    private IReadOnlyList<VersionRow> _rows = [];
+    private IReadOnlyList<string> _unversioned = [];
+    private AppDeployment? _failed;
+    private DeploymentFailure? _failure;
+    private Explanation? _failureProblem;
+    private bool _failureOpen;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _state = Cache.State<ReleasesState>("releases");
+        Settings.Changed += OnSettingsChanged;
+        Releases.Changed += OnReleasesChanged;
+        await LoadAsync();
+    }
+
+    private string CacheKey() =>
+        "releases|" + string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}"));
+
+    private async Task LoadAsync()
+    {
+        _data = Cache.Get<ReleasesView>(CacheKey());
+        ReadStored();
+        if (!_data.HasValue && _environments.Count > 0)
+            await RefreshAsync();
+    }
+
+    /// <summary>Releases and versions are kept on this machine, so they show at once.</summary>
+    private void ReadStored()
+    {
+        _environments = Settings.SelectedEnvironments();
+        _releases = Releases.List(_environments);
+        _rows = Releases.Matrix(_environments);
+        _unversioned = _environments.SelectMany(e => (Releases.GetVersions(e)?.Unversioned ?? []).Select(s => _environments.Count > 1 ? $"{s} ({e.Name})" : s)).ToList();
+    }
+
+    private Task RefreshAsync()
+    {
+        var environments = _environments;
+        return _data.RefreshAsync(
+            async ct =>
+            {
+                var check = Releases.CheckAsync(environments, ct);
+                var deployments = Releases.DeploymentsAsync(environments, Time.GetUtcNow().AddDays(-7), _data.HasValue, ct);
+                await Task.WhenAll(check, deployments);
+                var (c, d) = (await check, await deployments);
+                var uncovered = environments.Where(e => !Telemetry.Covers(e))
+                    .Select(e => new BlindSpot("Releases", $"{e.Name}: versions", "None of its scopes belong to a provider that reads application telemetry, so new versions can't be spotted."));
+                return new PageLoad<ReleasesView>(new ReleasesView(d.Items, [.. c.Commands, .. d.Commands]), [.. uncovered, .. c.BlindSpots, .. d.BlindSpots]);
+            },
+            ex => Explanations.Explain(ex, "Looking for releases"),
+            Time,
+            _leaving.Token);
+    }
+
+    private bool Matches(string name, IEnumerable<string> others)
+    {
+        var text = _state.Text?.Trim();
+        return string.IsNullOrEmpty(text) || others.Prepend(name).Any(s => s.Contains(text, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task ExplainAsync(AppDeployment deployment)
+    {
+        (_failed, _failure, _failureProblem, _failureOpen) = (deployment, null, null, true);
+        try
+        {
+            var failure = Releases.ExplainAsync(deployment, _leaving.Token) is { } reading ? await reading : null;
+            if (ReferenceEquals(_failed, deployment))
+                _failure = failure;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (ReferenceEquals(_failed, deployment))
+                _failureProblem = Explanations.Explain(ex, "Reading the deployment's log");
+        }
+    }
+
+    private void OnReleasesChanged() => InvokeAsync(() =>
+    {
+        ReadStored();
+        StateHasChanged();
+    });
+
+    private void OnSettingsChanged() => InvokeAsync(async () =>
+    {
+        if (!ReferenceEquals(_data, Cache.Get<ReleasesView>(CacheKey())))
+            await LoadAsync();
+        else
+            ReadStored();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        Releases.Changed -= OnReleasesChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

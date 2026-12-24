@@ -13,6 +13,15 @@ public sealed record KubernetesCluster(string Provider, string Id, string Name, 
     /// <summary>How to get a kubectl context for this cluster, e.g. <c>az aks get-credentials …</c>.</summary>
     public string? GetCredentialsCommand { get; init; }
 
+    /// <summary>The cloud monitoring that collects this cluster's state and logs, e.g. "Container Insights". Null when it isn't turned on.</summary>
+    public string? MonitoringSource { get; init; }
+
+    /// <summary>False when its API can't be used with your own sign-in at all, so there's no point trying.</summary>
+    public bool ApiSupported { get; init; } = true;
+
+    /// <summary>The cluster is turned off.</summary>
+    public bool Stopped { get; init; }
+
     /// <summary>Provider-specific facts the provider needs again when connecting.</summary>
     public IReadOnlyDictionary<string, string> Properties { get; init; } = new Dictionary<string, string>();
 }

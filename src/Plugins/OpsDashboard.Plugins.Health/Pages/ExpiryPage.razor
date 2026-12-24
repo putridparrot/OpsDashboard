@@ -1,0 +1,160 @@
+@page "/expiry"
+@inherits HealthPageBase<Gathered<ExpiringItem>>
+@inject ExpiryService Expiry
+
+<PageHeader Title="Expiring soon" Description="Secrets, certificates and credentials that have expired or expire soon." ShowEnvironments="true">
+    <WhatItShows>
+        <p>Everything with an expiry date that the app can see: the secrets and certificates in your environments' vaults (Azure Key Vault),
+            the client secrets and certificates of app registrations you own, and the TLS certificate each listed host presents. A
+            secret's value is never read: only its name, whether it's enabled, and its expiry date.</p>
+        <p>Expired is <strong>critical</strong>, within @Options.ErrorDays days an <strong>error</strong>, within @Options.WarnDays days a
+            <strong>warning</strong>. A TLS certificate this machine doesn't trust, or that isn't valid for the host name, is an error
+            whatever its date. Disabled secrets are left out: nothing depends on them working.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Your vaults are found with Resource Graph, then each one's secrets and certificates are listed (Key Vault Reader, or list
+            permission in an access policy; a vault's firewall may also have to let this machine in). App registrations come from Microsoft
+            Graph (the applications you own). TLS certificates are read with a handshake only, no request is sent; the hosts are those in
+            the settings plus those of https health checks in the service catalogue.</p>
+        <p>The background "Expiring secrets and certificates" check does the same every 6 hours and raises each item past the warning line
+            as a finding, which escalates as the date gets closer.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in Data.Value?.Commands ?? [])
+        {
+            <CommandBlock Command="@command" />
+        }
+    </SeeItYourself>
+</PageHeader>
+
+<div class="od-toolbar">
+    <FluentCheckbox @bind-Value="_showAll" Label="Show everything, not just what's due" />
+    <FluentSearch @bind-Value="TextValue" Immediate="true" Placeholder="Name, vault, app or host…" Style="min-width: 18rem;" />
+    <EnvironmentFilter Name="@OnlyEnvironment" NameChanged="v => OnlyEnvironment = v" />
+    <FluentButton Appearance="Appearance.Lightweight" OnClick="() => SettingsOpen = true">Settings</FluentButton>
+</div>
+
+<RefreshBar Data="Data" PageKey="expiry" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="Data.BlindSpots" />
+
+@if (Settings.SelectedEnvironments().Count == 0 && Options.TlsHosts.Count == 0)
+{
+    <p class="od-muted">Pick an environment above, or add TLS hosts in the settings.</p>
+}
+else if (Data.Value is { } view)
+{
+    var now = Time.GetUtcNow();
+    var rated = view.Items
+        .Where(i => InEnvironment(i.EnvironmentName) || i.EnvironmentName is null)
+        .Where(i => Matches(i.Name, i.Container, i.Kind, i.EnvironmentName))
+        .Select(i => (Item: i, Severity: ExpiryRules.SeverityOf(i, now, Options.WarnDays, Options.ErrorDays)))
+        .ToList();
+    var shown = rated.Where(x => _showAll || x.Severity is not null)
+        .OrderByDescending(x => x.Severity ?? Severity.Info).ThenBy(x => x.Item.ExpiresAt ?? DateTimeOffset.MaxValue).ToList();
+
+    <section class="od-tiles" aria-label="Summary">
+        <HealthTile Label="Expired" Count="rated.Count(x => x.Severity == Severity.Critical)" Severity="critical" />
+        <HealthTile Label="@($"Within {Options.ErrorDays} days")" Count="rated.Count(x => x.Severity == Severity.Error)" Severity="error" />
+        <HealthTile Label="@($"Within {Options.WarnDays} days")" Count="rated.Count(x => x.Severity == Severity.Warning)" Severity="warning" />
+        <HealthTile Label="Checked" Count="rated.Count" Severity="info" />
+    </section>
+
+    @if (shown.Count == 0)
+    {
+        <p class="od-good">Nothing expires in the next @Options.WarnDays days.</p>
+    }
+    else
+    {
+        <table class="od-table">
+            <thead><tr><th></th><th>Name</th><th>What</th><th>Where</th><th>Expiry</th><th>Environment</th></tr></thead>
+            <tbody>
+                @foreach (var (item, severity) in shown.Take(1000))
+                {
+                    <tr class="od-clickable @(severity >= Severity.Error ? "od-row-bad" : "")" @onclick="() => Open(item)">
+                        <td>@if (severity is { } s) { <SeverityBadge Severity="s" /> }</td>
+                        <td><button type="button" class="od-link">@item.Name</button></td>
+                        <td class="od-small">@item.Kind</td>
+                        <td>@item.Container</td>
+                        <td class="od-small">@ExpiryRules.Describe(item, now)</td>
+                        <td class="od-small">@(item.EnvironmentName ?? "your account")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+<Flyout @bind-Open="_detailOpen" Title="@(_detail?.Name ?? "")">
+    @if (_detail is { } item)
+    {
+        var now = Time.GetUtcNow();
+        var severity = ExpiryRules.SeverityOf(item, now, Options.WarnDays, Options.ErrorDays);
+        <p>@if (severity is { } s) { <SeverityBadge Severity="s" /> } @item.Kind <strong>@item.Name</strong> @ExpiryRules.Describe(item, now).</p>
+        <dl class="od-facts">
+            <dt>What</dt><dd>@item.Kind</dd>
+            <dt>Where</dt><dd>@item.Container @if (item.Provider is { } p) { <ProviderTag Provider="@p" /> }</dd>
+            <dt>Expires</dt><dd>@(item.ExpiresAt?.ToLocalTime().ToString("dddd dd MMMM yyyy HH:mm") ?? "no expiry date")</dd>
+            <dt>Environment</dt><dd>@(item.EnvironmentName ?? "your account (not tied to an environment)")</dd>
+        </dl>
+        @if (item.Problem is { } problem)
+        {
+            <LikelyCause Text="@problem" />
+        }
+        <KnownErrorList Title="What to do" Items="Advice(item)" />
+        <div class="od-actions">
+            @if (item.Url is { } url)
+            {
+                <ExternalLink Url="@url">Open @item.Container</ExternalLink>
+            }
+        </div>
+    }
+</Flyout>
+
+<Flyout @bind-Open="SettingsOpenValue" Title="Settings">
+    <HealthSettingsPanel />
+</Flyout>
+
+@code {
+    private bool _showAll;
+    private ExpiringItem? _detail;
+    private bool _detailOpen;
+
+    private string? TextValue { get => Text; set => Text = value; }
+    private bool SettingsOpenValue { get => SettingsOpen; set => SettingsOpen = value; }
+    private HealthSettings Options => Expiry.Options;
+
+    protected override string PageKey => "expiry";
+
+    protected override string Operation => "Reading expiry dates";
+
+    protected override async Task<PageLoad<Gathered<ExpiringItem>>> LoadAsync(IReadOnlyList<EnvironmentDefinition> environments, CancellationToken cancellationToken)
+    {
+        var result = await Expiry.GetAsync(environments, includeAccountWide: true, cancellationToken);
+        return new PageLoad<Gathered<ExpiringItem>>(result, result.BlindSpots);
+    }
+
+    private void Open(ExpiringItem item)
+    {
+        _detail = item;
+        _detailOpen = true;
+    }
+
+    /// <summary>How to deal with it, by kind.</summary>
+    private static IReadOnlyList<KnownError> Advice(ExpiringItem item) => item.Kind switch
+    {
+        ExpiryKinds.TlsCertificate =>
+        [
+            new("Renew", "Renew the certificate where it's issued (an ACME client, the certificate authority, or Key Vault / App Service managed certificates) and bind the new one where the host terminates TLS: a load balancer, gateway, ingress or the app itself."),
+            new("Auto-renewal", "If it should renew on its own (Let's Encrypt, managed certificates), it's close to expiry because renewal is failing: check the renewer's logs, and that its DNS or HTTP challenge still reaches it."),
+        ],
+        var k when k.Contains("secret", StringComparison.OrdinalIgnoreCase) =>
+        [
+            new("Rotate", "Create a new value (or a new client secret), update everything that reads it, then disable the old one once nothing uses it. Reading it from the vault at run time, rather than copying it into settings, makes the next rotation a one-place change."),
+            new("Who uses it", "Search the services' configuration and pipelines for its name, and look at the vault's or the app's sign-in logs for callers using it."),
+        ],
+        _ =>
+        [
+            new("Renew", "Create the new certificate (or let the vault's issuance policy renew it), then update whatever references it by version. Callers that reference the certificate without a version pick the new one up on their next read."),
+        ],
+    };
+}

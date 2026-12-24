@@ -137,6 +137,18 @@
     </div>
 </section>
 
+<section>
+    <h2>Findings</h2>
+    <p class="od-muted">When a check stops reporting a problem, its finding is marked <em>Cleared</em>. Waiting a while first means
+        one quiet run doesn't clear a problem that comes and goes. Findings are never cleared while the check had a blind
+        spot covering them.</p>
+    <div class="od-stack">
+        <FluentCheckbox @bind-Value="_draft.Findings.AutoClear" Label="Clear findings that stop being reported" />
+        <FluentNumberField TValue="int" @bind-Value="_draft.Findings.ClearAfterMinutes" Min="0" Max="1440" Disabled="!_draft.Findings.AutoClear"
+                           Label="…once they haven't been reported for this many minutes" Style="max-width: 20rem;" />
+    </div>
+</section>
+
 @if (Host.SupportsTray)
 {
     <section>
@@ -215,7 +227,7 @@
     /// environment picker, refresh intervals) aren't undone by saving here.
     /// </summary>
     private static string Edited(AppSettings s) =>
-        System.Text.Json.JsonSerializer.Serialize(new { s.Environments, s.Desktop }, LocalDatabase.Json);
+        System.Text.Json.JsonSerializer.Serialize(new { s.Environments, s.Desktop, s.Findings }, LocalDatabase.Json);
 
     private bool IsDirty => Edited(_draft) != _savedJson;
 
@@ -313,6 +325,7 @@
         {
             s.Environments = _draft.Environments;
             s.Desktop = _draft.Desktop;
+            s.Findings = _draft.Findings;
         });
         Discard();
         _saved = true;

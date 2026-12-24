@@ -1,10 +1,19 @@
-@* App-wide bar: name on the left; open findings and the theme switch on the right. *@
+@* App-wide bar: name on the left; support lookup, open findings and the theme switch on the right. *@
 @implements IDisposable
 @inject FindingService Findings
+@inject PluginCatalog Plugins
+@inject OpsDashboard.Core.Telemetry.TelemetryService Telemetry
+@inject NavigationManager Navigation
 
 <header class="od-topbar">
     <a class="od-brand" href="">Ops Dashboard</a>
     <div class="od-topbar-actions">
+        @if (CanLookUp)
+        {
+            <form class="od-topbar-lookup" role="search" @onsubmit="LookUp">
+                <FluentSearch @bind-Value="_lookup" Placeholder="Look up an operation, user or error…" aria-label="Look up in telemetry" Style="width: 18rem;" />
+            </form>
+        }
         <a class="od-topbar-findings @(_status.OpenCount == 0 ? "clear" : "")" href="findings" title="@_status.Summary">
             @if (_status.Worst is { } worst)
             {
@@ -18,16 +27,28 @@
 
 @code {
     private DesktopStatus _status = FindingAlerts.Status([]);
+    private string? _lookup;
+
+    /// <summary>The telemetry plugin (which owns the lookup page) is on, and something can read telemetry.</summary>
+    private bool CanLookUp => Telemetry.HasProviders && Plugins.NavItems.Any(n => n.Href == "investigate");
 
     protected override void OnInitialized()
     {
-        _status = FindingAlerts.Status(Findings.Open());
+        _status = FindingAlerts.Status(Findings.Alerting());
         Findings.Changed += OnChanged;
+    }
+
+    private void LookUp()
+    {
+        if (string.IsNullOrWhiteSpace(_lookup))
+            return;
+        Navigation.NavigateTo($"lookup?q={Uri.EscapeDataString(_lookup.Trim())}");
+        _lookup = null;
     }
 
     private void OnChanged() => InvokeAsync(() =>
     {
-        _status = FindingAlerts.Status(Findings.Open());
+        _status = FindingAlerts.Status(Findings.Alerting());
         StateHasChanged();
     });
 

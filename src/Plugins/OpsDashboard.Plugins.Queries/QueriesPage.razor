@@ -16,6 +16,9 @@
     <HowItWorks>
         <p>Queries run with your own sign-in and can only read. Resource Graph queries cover the subscriptions of the chosen
             environment; Log Analytics queries run against the chosen workspace over the time range. Results stop at 1,000 rows.</p>
+        <p>A result with one time column and numbers, such as <code>summarize count() by bin(timestamp, 1h)</code>, is also drawn as a
+            chart (one line per number, or per value of a single text column). Dashed lines mark the deployments and rollouts in
+            that time in the query's environment.</p>
         <p>A <strong>pinned</strong> query shows on the Overview and runs in the background on its schedule, even when the
             app is in the tray. With an alert limit set, it raises a finding (and colours its Overview card) when it returns
             more rows than the limit; a query returning a single number is compared by that number.</p>
@@ -241,6 +244,7 @@ else
                                     <span> · <SeverityBadge Severity="severity" /> over the alert limit</span>
                                 }
                             </p>
+                            <QueryChart Result="result" Query="q" />
                             <ResultTable Result="result" />
                         }
                     </section>

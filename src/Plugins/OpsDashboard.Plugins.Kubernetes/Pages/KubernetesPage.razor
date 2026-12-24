@@ -3,6 +3,7 @@
 @inject PageCache Cache
 @inject SettingsService Settings
 @inject KubernetesService Kube
+@inject ClusterMonitoring Monitoring
 @inject EventArchive Archive
 @inject ExplanationEngine Explanations
 @inject TimeProvider Time
@@ -21,6 +22,11 @@
         <p>Helm releases are read from release records' labels only: their contents (which hold values) are never fetched.
             Events only last about an hour in Kubernetes, so the app keeps its own copy for
             @(Settings.Plugin<KubernetesSettings>(KubernetesPlugin.PluginId).EventRetentionDays) days.</p>
+        <p>When a cluster's API can't be used (a private network, no Entra sign-in, or no role inside the cluster) and its cloud's
+            monitoring is on, the app reads what that collected instead: on AKS, <strong>Container Insights</strong>, with read access to
+            the cluster or its Log Analytics workspace. It's a few minutes behind, and has no routes, Helm releases, stuck rollouts, cron schedules,
+            resource limits or exit codes. A running container counts as ready, as readiness isn't recorded. You can also choose it under
+            <em>Read from</em>, which stops the app trying the API.</p>
     </HowItWorks>
     <SeeItYourself>
         @if (_data.Value is { Clusters.Count: > 0 } help)
@@ -59,7 +65,7 @@
         <section>
             <h2>Clusters</h2>
             <table class="od-table">
-                <thead><tr><th>Cluster</th><th>Environment</th><th>Version</th><th>Nodes ready</th><th>Watching</th><th>State</th></tr></thead>
+                <thead><tr><th>Cluster</th><th>Environment</th><th>Version</th><th>Nodes ready</th><th>Watching</th><th>Read from</th><th>State</th></tr></thead>
                 <tbody>
                     @foreach (var c in view.Clusters)
                     {
@@ -78,6 +84,24 @@
                                 @if (c.Snapshot is not null)
                                 {
                                     <FluentButton Appearance="Appearance.Lightweight" OnClick="() => OpenNamespaces(c)">Change…</FluentButton>
+                                }
+                            </td>
+                            <td>
+                                @if (Monitoring.IsAvailable(c.Cluster) || Monitoring.Choice(c.Cluster) != ClusterSource.Automatic)
+                                {
+                                    <select class="od-select" aria-label="@($"Read {c.Cluster.Name} from")" value="@Monitoring.Choice(c.Cluster)" @onchange="e => ChangeSourceAsync(c, e)">
+                                        <option value="@ClusterSource.Automatic">Automatic</option>
+                                        <option value="@ClusterSource.Api">Kubernetes API</option>
+                                        <option value="@ClusterSource.Monitoring">@(c.Cluster.MonitoringSource ?? "Cloud monitoring")</option>
+                                    </select>
+                                }
+                                @if (c.Snapshot?.Monitoring is { } source)
+                                {
+                                    <div class="od-small">@source.Name, recorded @TimeText.Ago(source.DataAt, Now) <WhyPanel Explanation="source.ApiProblem" /></div>
+                                }
+                                else if (!Monitoring.IsAvailable(c.Cluster))
+                                {
+                                    <span class="od-small">Kubernetes API</span>
                                 }
                             </td>
                             <td>
@@ -117,7 +141,7 @@
             <summary>Run it yourself: the same view from the command line</summary>
             @foreach (var c in view.Clusters)
             {
-                @foreach (var command in TabCommands(c.Cluster))
+                @foreach (var command in c.Snapshot?.Monitoring is null ? TabCommands(c.Cluster) : Monitoring.Commands(c.Cluster))
                 {
                     <CommandBlock Command="@command" />
                 }
@@ -151,6 +175,7 @@
                 break;
 
             case "routes":
+                @NotRecorded(view, "Routes")
                 @if (routes.Count == 0)
                 {
                     <p class="od-muted">No Ingresses or Gateway API HTTPRoutes in the watched namespaces.</p>
@@ -186,6 +211,7 @@
                 break;
 
             case "helm":
+                @NotRecorded(view, "Helm releases")
                 @if (releases.Count == 0)
                 {
                     <p class="od-muted">No Helm releases in the watched namespaces (or no permission to list their records; see blind spots).</p>
@@ -350,6 +376,30 @@
         "events" => [Commands.Kubectl(cluster, "get events -A --sort-by=.lastTimestamp")],
         _ => [Commands.Kubectl(cluster, "get pods -A --field-selector=status.phase!=Running"), Commands.Kubectl(cluster, "get events -A --field-selector type=Warning --sort-by=.lastTimestamp")],
     };
+
+    /// <summary>So an empty list isn't read as "there are none" for clusters read from monitoring.</summary>
+    private static RenderFragment NotRecorded(KubeOverview view, string what) => __builder =>
+    {
+        var names = view.Clusters.Where(c => c.Snapshot?.Monitoring is not null).Select(c => c.Cluster.Name).ToList();
+        if (names.Count > 0)
+        {
+            <p class="od-warn od-small">@what aren't known for @string.Join(", ", names): @(names.Count == 1 ? "it's" : "they're") read from monitoring, which doesn't record them.</p>
+        }
+    };
+
+    private async Task ChangeSourceAsync(ClusterView c, ChangeEventArgs e)
+    {
+        if (!Enum.TryParse<ClusterSource>(e.Value?.ToString(), out var source))
+            return;
+        Settings.UpdatePlugin<KubernetesSettings>(KubernetesPlugin.PluginId, s =>
+        {
+            if (source == ClusterSource.Automatic)
+                s.Sources.Remove(c.Key);
+            else
+                s.Sources[c.Key] = source;
+        });
+        await RefreshAsync();
+    }
 
     private bool MatchesFilter(WorkloadRow w) =>
         string.IsNullOrWhiteSpace(_workloadFilter)

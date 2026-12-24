@@ -1,0 +1,159 @@
+@* Edits one rule, with what it would flag right now. Nothing is kept until Save. *@
+@inject SignalService Signals
+@inject SettingsService Settings
+@inject TimeProvider Time
+
+<div class="od-fields">
+    <label>Name <input class="od-select" @bind="Rule.Name" @bind:event="oninput" /></label>
+    <label>Signal
+        <select class="od-select" @bind="Rule.Metric">
+            @foreach (var metric in Signals.Metrics)
+            {
+                <option value="@metric.Id">@metric.Title</option>
+            }
+        </select>
+    </label>
+    @if (Signals.Metric(Rule.Metric).Description is { } about)
+    {
+        <p class="od-small od-muted">@about</p>
+    }
+    <label>Which ones (blank for all; * is a wildcard)
+        <input class="od-select" placeholder="sb-prod/orders/*" @bind="Rule.Subject" @bind:event="oninput" />
+    </label>
+    <div>
+        <div>Environments (none picked means all)</div>
+        <div class="od-env-picker">
+            @foreach (var name in EnvironmentNames)
+            {
+                var on = Rule.Environments.Contains(name, StringComparer.OrdinalIgnoreCase);
+                <button type="button" class="od-chip @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => Toggle(name)">@name</button>
+            }
+        </div>
+    </div>
+    <label>Flag when it
+        <select class="od-select" @bind="Rule.Condition">
+            @foreach (var (condition, text) in Conditions)
+            {
+                <option value="@condition">@text</option>
+            }
+        </select>
+    </label>
+    @if (SignalRules.UsesThreshold(Rule.Condition))
+    {
+        <label>@ThresholdLabel <input type="number" step="any" class="od-select" @bind="Rule.Threshold" /></label>
+    }
+    @if (SignalRules.UsesWindow(Rule.Condition))
+    {
+        <label>@(Rule.Condition == SignalCondition.ReachesLimitWithin ? "Judge the trend over (hours)" : "Within (hours)")
+            <input type="number" step="any" min="0" max="@SignalRules.MaxWindowHours" class="od-select" @bind="Rule.WindowHours" />
+        </label>
+    }
+    <label>Severity
+        <select class="od-select" @bind="Rule.Severity">
+            @foreach (var severity in Enum.GetValues<Severity>())
+            {
+                <option value="@severity">@severity</option>
+            }
+        </select>
+    </label>
+    <label>What it means when it fires (optional, shown on the finding)
+        <textarea class="od-query-description" rows="2" @bind="Rule.Description"></textarea>
+    </label>
+</div>
+
+@{
+    var metricNow = Signals.Metric(Rule.Metric);
+    var matching = Series.Where(s => SignalRules.Matches(Rule, s)).ToList();
+    var hits = Signals.Evaluate([Rule], matching);
+}
+<div class="od-summary @(hits.Count > 0 ? "bad" : "")">
+    <p><strong>@SignalRules.Describe(Rule, metricNow.Title, metricNow.Unit)</strong></p>
+    <p>Applies to @matching.Count of the latest values. @(hits.Count == 0 ? "It wouldn't fire now." : $"It would fire now for {hits.Count}:")</p>
+    @if (hits.Count > 0)
+    {
+        <ul>
+            @foreach (var hit in hits.Take(5))
+            {
+                <li>@hit.Series.Subject (@hit.Series.EnvironmentName): @hit.Message</li>
+            }
+        </ul>
+        @if (hits.Count > 5)
+        {
+            <p class="od-small">…and @(hits.Count - 5) more. Each is its own finding: consider narrowing it.</p>
+        }
+    }
+    @if (matching.Count > 0 && matching.All(s => s.Limit is null) && Rule.Condition is SignalCondition.PercentOfLimitAbove or SignalCondition.ReachesLimitWithin)
+    {
+        <p class="od-warn">None of these has a limit, so this can never fire. Use "is above" instead.</p>
+    }
+</div>
+
+@foreach (var error in _errors)
+{
+    <p class="od-bad">@error</p>
+}
+<div class="od-actions">
+    <FluentButton Appearance="Appearance.Accent" OnClick="SaveAsync">Save</FluentButton>
+    @if (Exists)
+    {
+        <FluentButton OnClick="DeleteAsync">Delete</FluentButton>
+    }
+</div>
+
+@code {
+    /// <summary>A copy the editor may change.</summary>
+    [Parameter, EditorRequired] public SignalRule Rule { get; set; } = default!;
+
+    /// <summary>The latest values, for the preview.</summary>
+    [Parameter] public IReadOnlyList<SignalSeries> Series { get; set; } = [];
+
+    [Parameter] public EventCallback Done { get; set; }
+
+    private IReadOnlyList<string> _errors = [];
+
+    private static readonly (SignalCondition, string)[] Conditions =
+    [
+        (SignalCondition.Above, "is above"),
+        (SignalCondition.Below, "is below"),
+        (SignalCondition.IncreasedBy, "goes up by"),
+        (SignalCondition.IncreasedByPercent, "goes up by a percentage"),
+        (SignalCondition.DecreasedByPercent, "drops by a percentage"),
+        (SignalCondition.PercentOfLimitAbove, "uses more of its limit than"),
+        (SignalCondition.ReachesLimitWithin, "will reach its limit"),
+        (SignalCondition.Unchanged, "stops changing"),
+        (SignalCondition.Changed, "changes at all"),
+    ];
+
+    private bool Exists => Signals.Rules.Any(r => r.Id == Rule.Id);
+
+    /// <summary>Environments that exist, plus any the rule names that no longer do, so they can be taken off.</summary>
+    private IEnumerable<string> EnvironmentNames =>
+        Settings.Current.Environments.Select(e => e.Name).Concat(Rule.Environments).Distinct(StringComparer.OrdinalIgnoreCase);
+
+    private string ThresholdLabel => Rule.Condition switch
+    {
+        SignalCondition.IncreasedByPercent or SignalCondition.DecreasedByPercent or SignalCondition.PercentOfLimitAbove => "Percent",
+        SignalCondition.IncreasedBy => "By more than (0 for any rise)",
+        SignalCondition.ReachesLimitWithin => "Within (days)",
+        _ => Signals.Metric(Rule.Metric).Unit is { Length: > 0 } unit ? $"Value ({unit})" : "Value",
+    };
+
+    private void Toggle(string name)
+    {
+        if (Rule.Environments.RemoveAll(e => e.Equals(name, StringComparison.OrdinalIgnoreCase)) == 0)
+            Rule.Environments.Add(name);
+    }
+
+    private async Task SaveAsync()
+    {
+        _errors = Signals.SaveRule(Rule);
+        if (_errors.Count == 0)
+            await Done.InvokeAsync();
+    }
+
+    private async Task DeleteAsync()
+    {
+        Signals.DeleteRule(Rule.Id);
+        await Done.InvokeAsync();
+    }
+}

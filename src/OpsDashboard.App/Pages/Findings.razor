@@ -12,6 +12,11 @@
         <p>A check reports the problems it sees on each run. The same problem (same check, same key) is merged into one
             finding. If a check runs successfully and no longer reports it, the finding is marked <em>Cleared</em>.
             If a resolved or cleared finding comes back, it reopens and is marked <em>came back</em>.</p>
+        <p>A finding is cleared only once it hasn't been reported for a while (30 minutes by default, in Settings), and not
+            while the check had a blind spot covering it: not seeing a problem there proves nothing.</p>
+        <p>Findings raised during <a href="planned-work">planned work</a> are <em>held</em>: recorded, but no notification
+            until the work ends. <em>What changed?</em> lists deployments, rollouts, configuration and resource changes and
+            provider events in the hours before a finding first appeared.</p>
     </HowItWorks>
     <SeeItYourself>
         <p>Open a finding: its "Why?" shows the command that shows the same problem.</p>
@@ -45,6 +50,10 @@ else
                     {
                         <span class="od-tag">came back</span>
                     }
+                    @if (finding.IsHeld(Now))
+                    {
+                        <span class="od-tag" title="Raised during planned work">held</span>
+                    }
                     <span class="od-muted od-small">@finding.Status · last seen @TimeText.Ago(finding.LastSeen, Now)</span>
                 </button>
                 @if (selected)
@@ -68,7 +77,20 @@ else
                             }
                             <dt>Raised by</dt><dd>@finding.CheckId</dd>
                         </dl>
+                        @if (finding.IsHeld(Now))
+                        {
+                            <p class="od-muted">Raised during planned work (@finding.HeldFor): no notification until @finding.HeldUntil?.ToLocalTime().ToString("HH:mm").
+                                <FluentButton Appearance="Appearance.Lightweight" OnClick="() => FindingService.Release(finding.Key)">Notify as normal</FluentButton></p>
+                        }
                         <WhyPanel Explanation="finding.Explanation" Open="true" />
+                        @if (finding.Explanation?.Diagnosis is null)
+                        {
+                            <LikelyCause Text="@finding.Detail" Severity="finding.Severity" />
+                        }
+                        @if (finding.Severity >= Severity.Warning)
+                        {
+                            <WhatChanged At="finding.FirstSeen" EnvironmentName="@finding.EnvironmentName" />
+                        }
                         @if (finding.Evidence.Count > 0)
                         {
                             <div class="od-label">Evidence</div>

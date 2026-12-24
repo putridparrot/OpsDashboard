@@ -5,6 +5,7 @@
 @inject ServiceMapService Services
 @inject OpsDashboard.Core.Plugins.PluginCatalog Plugins
 @inject ExplanationEngine Explanations
+@inject OpsDashboard.Core.Catalog.ServiceCatalogService Catalog
 @inject TimeProvider Time
 
 <PageHeader Title="Services" Description="How your services call each other and what they depend on, and how healthy each call is." ShowEnvironments="true">
@@ -22,6 +23,9 @@
             <strong>Degraded</strong>: @ServiceRules.Percent(ServiceRules.DegradedRate) or more failing, or p95 over @ServiceRules.Duration(ServiceRules.SlowP95Ms),
             or p95 at least @ServiceRules.SlowdownFactor× the previous window's. <strong>Silent</strong>: traffic before, none now.
             The background "Services" check raises failing and silent services and failing or degraded calls as findings.</p>
+        <p>Click a service to record <strong>who owns it</strong> (owner, team, on-call, repository, runbook, links). Those details
+            are kept with your settings and exported with them. <strong>Hide</strong> marks known noise, e.g. a developer's machine
+            reporting to a shared environment: it's left off the map and out of findings until you show it again.</p>
     </HowItWorks>
     <SeeItYourself>
         @foreach (var command in Shown?.Commands ?? [])
@@ -47,6 +51,10 @@
     </label>
     <span class="od-muted od-small">compared with the @(Windows.First(w => w.Minutes == _state.WindowMinutes).Label.ToLowerInvariant()) before</span>
     <FluentCheckbox Value="_state.Sample" ValueChanged="SampleChanged" Label="Show sample data" />
+    @if (HiddenCount > 0)
+    {
+        <FluentCheckbox @bind-Value="_state.ShowHidden" Label="@($"Show hidden services ({HiddenCount})")" />
+    }
 </div>
 
 @if (!_state.Sample)
@@ -63,7 +71,7 @@ else
 
 @if (Shown is { } result)
 {
-    var map = result.Map;
+    var map = Visible(result.Map);
     var services = map.Nodes.Where(n => n.Kind == ServiceKind.Service).Select(n => ServiceRules.Judge(n).Health).ToList();
 
     @if (map.Nodes.Count == 0)
@@ -128,10 +136,17 @@ else
     @if (Shown is { } r && SelectedNode(r.Map) is { } node)
     {
         var verdict = ServiceRules.Judge(node);
+        var hidden = node.Kind == ServiceKind.Service && Catalog.IsHidden(node.Name);
         <p>
             <span class="od-health-pill od-h-@verdict.Health.ToString().ToLowerInvariant()">@verdict.Health</span>
             @string.Join("; ", verdict.Reasons)
         </p>
+        @if (hidden)
+        {
+            <FluentMessageBar Intent="MessageIntent.Info" AllowDismiss="false" Title="Hidden">
+                Marked as known noise: it's left off the map and the background check doesn't raise findings for it.
+            </FluentMessageBar>
+        }
         <dl class="od-facts">
             <dt>Kind</dt><dd>@node.Kind@(node.Host is null ? "" : $" · {node.Host}")@(node.Instances > 1 ? $" · {node.Instances} instances" : "")</dd>
             <dt>Environment</dt><dd>@node.EnvironmentName <ProviderTag Provider="@node.Provider" /></dd>
@@ -166,6 +181,20 @@ else
 
         @if (node.Kind == ServiceKind.Service && !_state.Sample)
         {
+            <ServiceOwnerCard ServiceName="@node.Name" />
+            <ServiceTargetCard ServiceName="@node.Name" />
+            <ServiceHealthCheckCard ServiceName="@node.Name" />
+            <div class="od-actions">
+                @if (hidden)
+                {
+                    <FluentButton OnClick="() => Catalog.SetHidden(node.Name, false)">Show on the map again</FluentButton>
+                }
+                else
+                {
+                    <FluentButton Title="Known noise, e.g. a developer's machine or a test harness: leave it off the map and out of alerts"
+                                  OnClick="() => Hide(node.Name)">Hide (known noise)</FluentButton>
+                }
+            </div>
             <section>
                 <h3>Operations</h3>
                 @if (_details is null)
@@ -284,6 +313,23 @@ else
     {
         public int WindowMinutes { get; set; } = 60;
         public bool Sample { get; set; }
+        public bool ShowHidden { get; set; }
+    }
+
+    /// <summary>Hidden services in the loaded map (sample data is never hidden).</summary>
+    private int HiddenCount => _state.Sample || Shown is not { } r ? 0
+        : r.Map.Nodes.Count - r.Map.WithoutHidden(Catalog.HiddenNames()).Nodes.Count;
+
+    private ServiceMap Visible(ServiceMap map) => _state.Sample || _state.ShowHidden ? map : map.WithoutHidden(Catalog.HiddenNames());
+
+    private void Hide(string name)
+    {
+        Catalog.SetHidden(name, true);
+        if (!_state.ShowHidden)
+        {
+            _flyoutOpen = false;
+            _selected = null;
+        }
     }
 
     private ServicesState _state = default!;
@@ -309,6 +355,7 @@ else
     {
         _state = Cache.State<ServicesState>("services");
         Settings.Changed += OnSettingsChanged;
+        Catalog.Changed += OnCatalogChanged;
         await LoadAsync();
         if (SelectParameter is { Length: > 0 } select)
             await Select(select);
@@ -429,9 +476,12 @@ else
         StateHasChanged();
     });
 
+    private void OnCatalogChanged() => InvokeAsync(StateHasChanged);
+
     public void Dispose()
     {
         Settings.Changed -= OnSettingsChanged;
+        Catalog.Changed -= OnCatalogChanged;
         _leaving.Cancel();
         _leaving.Dispose();
     }

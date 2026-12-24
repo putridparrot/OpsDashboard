@@ -1,0 +1,215 @@
+@page "/jobs"
+@inherits HealthPageBase<Gathered<JobRun>>
+@inject PipelineService Pipelines
+
+<PageHeader Title="Background jobs" Description="Pipelines and workflows that failed, keep failing, or have stopped running." ShowEnvironments="true">
+    <WhatItShows>
+        <p>The runs of your environments' background jobs over the last @Pipelines.LookbackHours hours: Data Factory pipelines and Logic App
+            workflows on Azure. Runs are grouped into jobs, newest first.</p>
+        <p>A job is an <strong>error</strong> when its latest run failed; a <strong>warning</strong> when it failed three or more times in the
+            last 24 hours though the latest run succeeded, or when it has stopped running: nothing for three times its usual interval
+            (and at least an hour). Switched-off workflows are left out.</p>
+        <p>Open a failed job to see which steps failed (activities or actions, innermost cause first) with the provider's error code, and
+            what that code usually means. Inputs and outputs are never read.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Factories and workflows are found with Resource Graph. Data Factory runs come from its run query (a POST, but it only reads
+            history); Logic App runs from the workflow's run list. Reader is enough. The background "Background jobs" check does the same
+            every 30 minutes and raises each failing or stopped job as a finding.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in Data.Value?.Commands ?? [])
+        {
+            <CommandBlock Command="@command" />
+        }
+    </SeeItYourself>
+</PageHeader>
+
+<div class="od-toolbar">
+    <FluentCheckbox @bind-Value="_showAll" Label="Show every job, not just problems" />
+    <FluentSearch @bind-Value="TextValue" Immediate="true" Placeholder="Job, factory or workflow…" Style="min-width: 18rem;" />
+    <EnvironmentFilter Name="@OnlyEnvironment" NameChanged="v => OnlyEnvironment = v" />
+    <FluentButton Appearance="Appearance.Lightweight" OnClick="() => SettingsOpen = true">Settings</FluentButton>
+</div>
+
+<RefreshBar Data="Data" PageKey="jobs" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="Data.BlindSpots" />
+
+@if (Settings.SelectedEnvironments().Count == 0)
+{
+    <p class="od-muted">Pick an environment above.</p>
+}
+else if (Data.Value is { } view)
+{
+    var now = Time.GetUtcNow();
+    var jobs = BackgroundJobRules.Group(view.Items)
+        .Where(j => InEnvironment(j.EnvironmentName) && Matches(j.Name, j.Resource, j.Kind, j.EnvironmentName))
+        .Select(j => (Job: j, Problem: BackgroundJobRules.Judge(j, now)))
+        .ToList();
+    var shown = jobs.Where(j => _showAll || j.Problem is not null)
+        .OrderByDescending(j => j.Problem?.Severity ?? Severity.Info).ThenByDescending(j => j.Job.Latest.Start).ToList();
+
+    <section class="od-tiles" aria-label="Summary">
+        <HealthTile Label="Failing" Count='jobs.Count(j => j.Problem?.Kind == "failed")' Severity="error" />
+        <HealthTile Label="Failing on and off" Count='jobs.Count(j => j.Problem?.Kind == "flaky")' Severity="warning" />
+        <HealthTile Label="Stopped running" Count='jobs.Count(j => j.Problem?.Kind == "stopped")' Severity="warning" />
+        <HealthTile Label="Jobs" Count="jobs.Count" Severity="info" />
+    </section>
+
+    @if (shown.Count == 0)
+    {
+        <p class="od-good">@(jobs.Count == 0 ? $"No job runs in the last {Pipelines.LookbackHours} hours in these environments." : "No failing or stopped jobs.")</p>
+    }
+    else
+    {
+        <table class="od-table">
+            <thead><tr><th></th><th>Job</th><th>Where</th><th>Latest run</th><th class="od-number">Runs</th><th class="od-number">Failed</th><th>Usually every</th><th>Environment</th></tr></thead>
+            <tbody>
+                @foreach (var (job, problem) in shown.Take(1000))
+                {
+                    <tr class="od-clickable @(problem?.Severity >= Severity.Error ? "od-row-bad" : "")" @onclick="() => OpenAsync(job)">
+                        <td>@if (problem is { } p) { <SeverityBadge Severity="p.Severity" /> }</td>
+                        <td><button type="button" class="od-link">@job.Name</button> @if (problem is { } p2) { <span class="od-tag warn">@p2.Kind</span> }</td>
+                        <td class="od-small">@job.Kind @job.Resource</td>
+                        <td class="od-small"><span class="@(job.Latest.Failed ? "od-bad" : job.Latest.Succeeded ? "od-good" : "")">@job.Latest.Status</span> @BackgroundJobRules.Ago(now - job.Latest.Start) ago</td>
+                        <td class="od-number">@job.Runs.Count</td>
+                        <td class="od-number">@job.Runs.Count(r => r.Failed)</td>
+                        <td class="od-small od-muted">@(job.UsualInterval is { } u ? BackgroundJobRules.Ago(u) : "–")</td>
+                        <td class="od-small">@job.EnvironmentName</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+<Flyout @bind-Open="_detailOpen" Title="@(_detail?.Name ?? "")">
+    @if (_detail is { } job)
+    {
+        var now = Time.GetUtcNow();
+        var problem = BackgroundJobRules.Judge(job, now);
+        var failed = job.Runs.FirstOrDefault(r => r.Failed);
+        @if (problem is { } p)
+        {
+            <p><SeverityBadge Severity="p.Severity" /> <strong>@p.Title</strong></p>
+            <p>@p.Detail</p>
+            @if (p.Kind == "stopped")
+            {
+                <KnownErrorList Title="Why it may have stopped" Items="Pipelines.StoppedCauses(job)" />
+            }
+        }
+        else
+        {
+            <p class="od-good">Running normally.</p>
+        }
+        @if (failed is not null)
+        {
+            <section>
+                <h3>Latest failure: @failed.Start.ToLocalTime().ToString("ddd dd MMM HH:mm")</h3>
+                @if (failed.Message is { } message)
+                {
+                    <p class="od-small od-prewrap">@message</p>
+                }
+                <BlindSpotList Items="_steps.BlindSpots" />
+                @if (_steps.IsRefreshing)
+                {
+                    <FluentProgressRing Width="20px" />
+                }
+                else if (_steps.Problem is { } stepsProblem)
+                {
+                    <WhyPanel Explanation="stepsProblem.Explanation" />
+                }
+                else if (_steps.Value is { Count: > 0 } steps)
+                {
+                    <div class="od-label">Failed steps, innermost cause first</div>
+                    <ul class="od-plain">
+                        @foreach (var step in steps)
+                        {
+                            <li><strong>@step.Name</strong>@(step.Type.Length > 0 ? $" ({step.Type})" : "")@(step.Code is { } c ? $": {c}" : "")
+                                @if (step.Message is { } m) { <div class="od-small od-muted od-prewrap">@m</div> }
+                            </li>
+                        }
+                    </ul>
+                }
+                <LikelyCause Text="@FailureText(failed)" />
+                @if (failed.Url is { } url)
+                {
+                    <div class="od-actions"><ExternalLink Url="@url">Open the run</ExternalLink></div>
+                }
+            </section>
+        }
+        <section>
+            <h3>Recent runs</h3>
+            <table class="od-table">
+                <thead><tr><th>Started</th><th>Status</th><th>Took</th><th>Message</th></tr></thead>
+                <tbody>
+                    @foreach (var run in job.Runs.Take(25))
+                    {
+                        <tr>
+                            <td class="od-small od-nowrap">@run.Start.ToLocalTime().ToString("ddd dd MMM HH:mm")</td>
+                            <td class="@(run.Failed ? "od-bad" : run.Succeeded ? "od-good" : "")">@run.Status</td>
+                            <td class="od-small">@(run.End is { } end ? BackgroundJobRules.Ago(end - run.Start) : "–")</td>
+                            <td class="od-small od-muted">@Short(run.Message)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </section>
+        <dl class="od-facts">
+            <dt>Kind</dt><dd>@job.Kind <ProviderTag Provider="@job.Latest.Provider" /></dd>
+            <dt>Resource</dt><dd>@job.Resource @if (job.Latest.ResourceId is { } id) { <PortalLink Provider="@job.Latest.Provider" ResourceId="@id" /> }</dd>
+            <dt>Last success</dt><dd>@(job.LastSuccess?.Start.ToLocalTime().ToString("g") ?? "none in the history read")</dd>
+            <dt>Environment</dt><dd>@job.EnvironmentName</dd>
+        </dl>
+    }
+</Flyout>
+
+<Flyout @bind-Open="SettingsOpenValue" Title="Settings">
+    <HealthSettingsPanel />
+</Flyout>
+
+@code {
+    private bool _showAll;
+    private JobHealth? _detail;
+    private bool _detailOpen;
+    private PageData<IReadOnlyList<JobFailureStep>> _steps = new();
+
+    private string? TextValue { get => Text; set => Text = value; }
+    private bool SettingsOpenValue { get => SettingsOpen; set => SettingsOpen = value; }
+
+    protected override string PageKey => "jobs";
+
+    protected override string Operation => "Reading background job runs";
+
+    protected override async Task<PageLoad<Gathered<JobRun>>> LoadAsync(IReadOnlyList<EnvironmentDefinition> environments, CancellationToken cancellationToken)
+    {
+        var result = await Pipelines.GetAsync(environments, cancellationToken);
+        return new PageLoad<Gathered<JobRun>>(result, result.BlindSpots);
+    }
+
+    private async Task OpenAsync(JobHealth job)
+    {
+        _detail = job;
+        _detailOpen = true;
+        _steps = new PageData<IReadOnlyList<JobFailureStep>>();
+        StateHasChanged();
+        if (job.Runs.FirstOrDefault(r => r.Failed) is not { } failed)
+            return;
+        await _steps.RefreshAsync(
+            async ct => await Pipelines.GetFailureAsync(failed, ct) is { } result
+                ? new PageLoad<IReadOnlyList<JobFailureStep>>(result.Value, result.BlindSpots)
+                : new PageLoad<IReadOnlyList<JobFailureStep>>([], []),
+            ex => Explanations.Explain(ex, "Reading the run's failed steps"),
+            Time,
+            Leaving.Token);
+    }
+
+    /// <summary>The run's message and its failed steps' codes and messages: what the likely-cause rules read.</summary>
+    private string FailureText(JobRun run) =>
+        string.Join("\n", new[] { run.Message, run.ErrorCode is { } c ? $"code: {c}" : null }
+            .Concat((_steps.Value ?? []).Select(s => s.Text))
+            .Where(s => !string.IsNullOrWhiteSpace(s)));
+
+    private static string Short(string? text) =>
+        text is null ? "" : text.Length > 140 ? text[..140] + "…" : text;
+}

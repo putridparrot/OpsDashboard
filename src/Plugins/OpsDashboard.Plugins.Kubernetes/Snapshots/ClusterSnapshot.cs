@@ -27,8 +27,20 @@ public sealed record ClusterSnapshot(KubernetesCluster Cluster, DateTimeOffset T
     public IReadOnlyList<HelmRelease> HelmReleases { get; init; } = [];
     public IReadOnlyList<BlindSpot> BlindSpots { get; init; } = [];
 
+    /// <summary>Set when this came from the cloud's monitoring rather than the cluster's API.</summary>
+    public MonitoredSource? Monitoring { get; init; }
+
     /// <summary>"kubectl --context … " for see-it-yourself commands.</summary>
     public string Kubectl(string args) => Commands.Kubectl(Cluster, args);
+}
+
+/// <param name="DataAt">When monitoring last recorded the cluster.</param>
+/// <param name="ApiProblem">Why the API wasn't used, unless you chose monitoring.</param>
+public sealed record MonitoredSource(string Name, DateTimeOffset DataAt, Explanation? ApiProblem = null)
+{
+    /// <summary>What a page or check can't say about a cluster read this way.</summary>
+    public string Limits =>
+        $"{Name} doesn't record routes, Helm releases, stuck rollouts, cron schedules, resource limits, exit codes or readiness (a running container is shown as ready).";
 }
 
 public static class Commands

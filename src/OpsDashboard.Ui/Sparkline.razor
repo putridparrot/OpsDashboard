@@ -1,0 +1,23 @@
+@* A tiny bar chart of counts over time, oldest first. *@
+
+@if (Values.Count > 0)
+{
+    var max = Math.Max(1, Values.Max());
+    var width = Values.Count * 3;
+    <svg class="od-spark" width="@width" height="18" viewBox="0 0 @width 18" role="img" aria-label="@Label">
+        <title>@Label</title>
+        @for (var i = 0; i < Values.Count; i++)
+        {
+            var h = Values[i] == 0 ? 0 : Math.Max(1, 18.0 * Values[i] / max);
+            <rect x="@(i * 3)" y="@Css(18 - h)" width="2" height="@Css(h)" />
+        }
+    </svg>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<long> Values { get; set; } = [];
+
+    [Parameter] public string Label { get; set; } = "";
+
+    private static string Css(double value) => value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+}

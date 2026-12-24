@@ -44,4 +44,12 @@ public sealed record Finding
 
     /// <summary>It was resolved or cleared, then came back.</summary>
     public bool Reopened { get; init; }
+
+    /// <summary>Raised during planned work: no notification or tray alert until this time.</summary>
+    public DateTimeOffset? HeldUntil { get; init; }
+
+    /// <summary>The planned work that held it.</summary>
+    public string? HeldFor { get; init; }
+
+    public bool IsHeld(DateTimeOffset now) => HeldUntil is { } until && now < until;
 }

@@ -1,0 +1,243 @@
+@* Lines over time, with deployments marked. One scale per panel; hover (or focus it and use the arrow keys) for the values at a time. *@
+@using System.Globalization
+@using OpsDashboard.Core.Changes
+@using OpsDashboard.Core.Queries
+
+<div class="od-chart">
+    @foreach (var panel in Data.Panels)
+    {
+        var ticks = TimeChartData.Ticks(panel.Min(s => s.Points.Min(p => p.Value)), panel.Max(s => s.Max));
+        double Y(double v) => Bottom - (v - ticks[0]) / (ticks[^1] - ticks[0]) * (Bottom - Top);
+        <figure class="od-chart-panel">
+            <figcaption>
+                @foreach (var s in panel)
+                {
+                    <span class="od-chart-key"><span class="od-chart-swatch" style="background: var(--od-series-@(s.Slot + 1))"></span>@s.Name</span>
+                }
+            </figcaption>
+            <div class="od-chart-plot" @onmouseleave="() => _at = null">
+                <svg viewBox="0 0 @N(Width) @N(Height)" role="img" tabindex="0" @onkeydown="KeyDown"
+                     aria-label="@($"{string.Join(", ", panel.Select(s => s.Name))} from {Local(Data.Start)} to {Local(Data.End)}. The table below has every value.")">
+                    @foreach (var tick in ticks)
+                    {
+                        <line class="od-chart-grid" x1="@N(Left)" x2="@N(Right)" y1="@N(Y(tick))" y2="@N(Y(tick))" />
+                        @AxisText(Left - 8, Y(tick) + 4, "end", Compact(tick))
+                    }
+                    @foreach (var (at, label) in _timeTicks)
+                    {
+                        @AxisText(X(at), Height - 6, "middle", label)
+                    }
+                    @foreach (var m in _markers)
+                    {
+                        <line class="od-chart-marker" x1="@N(m.X)" x2="@N(m.X)" y1="@N(Top - 4)" y2="@N(Bottom)" />
+                    }
+                    @foreach (var (x, label) in _markerLabels)
+                    {
+                        @AxisText(x, Top - 8, "middle", label)
+                    }
+                    @foreach (var s in panel)
+                    {
+                        <polyline class="od-chart-line" style="stroke: var(--od-series-@(s.Slot + 1))" points="@string.Join(' ', s.Points.Select(p => $"{N(X(p.At))},{N(Y(p.Value))}"))" />
+                        @if (s.Points.Count == 1)
+                        {
+                            <circle class="od-chart-dot" style="fill: var(--od-series-@(s.Slot + 1))" cx="@N(X(s.Points[0].At))" cy="@N(Y(s.Points[0].Value))" r="4" />
+                        }
+                    }
+                    @if (_at is { } index)
+                    {
+                        <line class="od-chart-cross" x1="@N(X(_times[index]))" x2="@N(X(_times[index]))" y1="@N(Top)" y2="@N(Bottom)" />
+                        @foreach (var s in panel)
+                        {
+                            @if (ValueAt(s, _times[index]) is { } value)
+                            {
+                                <circle class="od-chart-dot" style="fill: var(--od-series-@(s.Slot + 1))" cx="@N(X(_times[index]))" cy="@N(Y(value))" r="4" />
+                            }
+                        }
+                    }
+                    @for (var i = 0; i < _slots.Count; i++)
+                    {
+                        var slot = _slots[i];
+                        <rect class="od-chart-hit" x="@N(slot.X)" y="@N(Top)" width="@N(slot.Width)" height="@N(Bottom - Top)" @onmouseover="() => _at = slot.Time" />
+                    }
+                </svg>
+                @if (_at is { } shown)
+                {
+                    var x = X(_times[shown]) / Width * 100;
+                    <div class="od-chart-tip" style="@(x > 60 ? $"right: {N(100 - x + 1)}%" : $"left: {N(x + 1)}%")">
+                        <div class="od-muted">@Local(_times[shown])</div>
+                        @foreach (var s in panel)
+                        {
+                            <div class="od-chart-key">
+                                <span class="od-chart-swatch" style="background: var(--od-series-@(s.Slot + 1))"></span>
+                                <strong>@(ValueAt(s, _times[shown]) is { } v ? v.ToString("#,0.##", CultureInfo.InvariantCulture) : "–")</strong> @s.Name
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        </figure>
+    }
+    @if (Data.Left > 0)
+    {
+        <p class="od-muted od-small">The @TimeChartData.MaxSeries biggest of @(TimeChartData.MaxSeries + Data.Left) lines. The table has them all.</p>
+    }
+    @if (_markers.Count > 0)
+    {
+        <div class="od-label">Deployments in this time</div>
+        <ol class="od-chart-deployments">
+            @foreach (var m in _markers)
+            {
+                <li>
+                    <span class="od-muted od-small">@Local(m.Change.At)</span>
+                    @if (m.Change.Href is { } href)
+                    {
+                        <a href="@href">@m.Change.Title</a>
+                    }
+                    else if (m.Change.Url is { } url)
+                    {
+                        <ExternalLink Url="@url">@m.Change.Title</ExternalLink>
+                    }
+                    else
+                    {
+                        <span>@m.Change.Title</span>
+                    }
+                    <span class="od-muted od-small">@m.Change.EnvironmentName</span>
+                </li>
+            }
+        </ol>
+        @if (_markersLeft > 0)
+        {
+            <p class="od-muted od-small">…and @_markersLeft earlier. <a href="timeline">Open the timeline</a></p>
+        }
+    }
+</div>
+
+@code {
+    private const double Width = 960;
+    private const double Height = 230;
+    private const double Left = 56;
+    private const double Right = Width - 24;
+    private const double Top = 24;
+    private const double Bottom = Height - 26;
+    private const int MaxMarkers = 20;
+    private const int MaxSlots = 150;
+
+    private static readonly TimeSpan[] Steps =
+        [.. new[] { 1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080, 20160 }.Select(m => TimeSpan.FromMinutes(m))];
+
+    [Parameter, EditorRequired] public TimeChartData Data { get; set; } = default!;
+
+    /// <summary>Deployments to mark as numbered dashed lines, listed under the chart.</summary>
+    [Parameter] public IReadOnlyList<ChangeEvent> Markers { get; set; } = [];
+
+    private sealed record Marker(ChangeEvent Change, double X);
+
+    private List<DateTimeOffset> _times = [];
+    private Dictionary<(int Slot, DateTimeOffset At), double> _values = [];
+    private List<(double X, double Width, int Time)> _slots = [];
+    private List<(DateTimeOffset At, string Label)> _timeTicks = [];
+    private List<Marker> _markers = [];
+    private List<(double X, string Label)> _markerLabels = [];
+    private int _markersLeft;
+    private int? _at;
+    private TimeChartData? _built;
+
+    protected override void OnParametersSet()
+    {
+        if (!ReferenceEquals(_built, Data))
+        {
+            _built = Data;
+            _at = null;
+            var series = Data.Panels.SelectMany(p => p).ToList();
+            _times = series.SelectMany(s => s.Points.Select(p => p.At)).Distinct().Order().ToList();
+            _values = series.SelectMany(s => s.Points.Select(p => (Key: (s.Slot, p.At), p.Value))).ToDictionary(x => x.Key, x => x.Value);
+            _slots = Slots();
+            _timeTicks = TimeTicks();
+        }
+
+        var inside = Markers.Where(m => m.At >= Data.Start && m.At <= Data.End).OrderBy(m => m.At).ToList();
+        _markersLeft = Math.Max(0, inside.Count - MaxMarkers);
+        _markers = inside.TakeLast(MaxMarkers).Select(m => new Marker(m, X(m.At))).ToList();
+        _markerLabels = MarkerLabels();
+    }
+
+    private double X(DateTimeOffset at) => Left + (at - Data.Start) / (Data.End - Data.Start) * (Right - Left);
+
+    private double? ValueAt(TimeSeries s, DateTimeOffset at) => _values.TryGetValue((s.Slot, at), out var v) ? v : null;
+
+    /// <summary>Strips to hover over, each showing the time nearest its middle.</summary>
+    private List<(double, double, int)> Slots()
+    {
+        var count = Math.Clamp(_times.Count, 1, MaxSlots);
+        var width = (Right - Left) / count;
+        return Enumerable.Range(0, count).Select(i =>
+        {
+            var middle = Data.Start + (Data.End - Data.Start) * ((i + 0.5) / count);
+            var index = _times.BinarySearch(middle);
+            if (index < 0)
+                index = ~index;
+            if (index >= _times.Count || index > 0 && middle - _times[index - 1] < _times[index] - middle)
+                index--;
+            return (Left + i * width, width, index);
+        }).ToList();
+    }
+
+    private List<(DateTimeOffset, string)> TimeTicks()
+    {
+        var range = Data.End - Data.Start;
+        var step = Steps.FirstOrDefault(s => range / s <= 8, TimeSpan.FromDays(Math.Ceiling(range.TotalDays / 8)));
+        var start = Data.Start.ToLocalTime().DateTime;
+        // On round local times: midnight, 06:00, 10:15…
+        var first = start.Date + step * Math.Ceiling((start - start.Date) / step);
+        var ticks = new List<(DateTimeOffset, string)>();
+        for (var t = first; new DateTimeOffset(t) <= Data.End; t += step)
+            ticks.Add((new DateTimeOffset(t), t.ToString(t.TimeOfDay == TimeSpan.Zero && range > TimeSpan.FromHours(12) ? "d MMM" : "HH:mm")));
+        return ticks;
+    }
+
+    /// <summary>Numbers over the markers; ones too close to read apart share a label ("3–5").</summary>
+    private List<(double, string)> MarkerLabels()
+    {
+        var labels = new List<(double First, double Last, int From, int To)>();
+        for (var i = 0; i < _markers.Count; i++)
+        {
+            if (labels.Count > 0 && _markers[i].X - labels[^1].Last < 26)
+                labels[^1] = labels[^1] with { Last = _markers[i].X, To = i + 1 };
+            else
+                labels.Add((_markers[i].X, _markers[i].X, i + 1, i + 1));
+        }
+        return labels.Select(l => ((l.First + l.Last) / 2, l.From == l.To ? $"{l.From}" : $"{l.From}–{l.To}")).ToList();
+    }
+
+    private void KeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key is "ArrowLeft" or "ArrowRight")
+            _at = Math.Clamp((_at ?? (e.Key == "ArrowRight" ? -1 : _times.Count)) + (e.Key == "ArrowRight" ? 1 : -1), 0, _times.Count - 1);
+        else if (e.Key == "Escape")
+            _at = null;
+    }
+
+    /// <summary>Built by hand: Razor keeps &lt;text&gt; for itself.</summary>
+    private static RenderFragment AxisText(double x, double y, string anchor, string text) => builder =>
+    {
+        builder.OpenElement(0, "text");
+        builder.AddAttribute(1, "class", "od-chart-axis");
+        builder.AddAttribute(2, "x", N(x));
+        builder.AddAttribute(3, "y", N(y));
+        builder.AddAttribute(4, "text-anchor", anchor);
+        builder.AddContent(5, text);
+        builder.CloseElement();
+    };
+
+    private static string Local(DateTimeOffset at) => at.ToLocalTime().ToString("ddd d MMM HH:mm");
+
+    private static string N(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static string Compact(double v) => Math.Abs(v) switch
+    {
+        >= 1e9 => (v / 1e9).ToString("0.##", CultureInfo.InvariantCulture) + "B",
+        >= 1e6 => (v / 1e6).ToString("0.##", CultureInfo.InvariantCulture) + "M",
+        >= 1e4 => (v / 1e3).ToString("0.##", CultureInfo.InvariantCulture) + "K",
+        _ => v.ToString("#,0.###", CultureInfo.InvariantCulture),
+    };
+}

@@ -1,0 +1,115 @@
+@* "What changed?": changes in the hours before a problem started, from every plugin's change sources. Loads on demand. *@
+@using OpsDashboard.Core.Changes
+@inject ChangeService Changes
+@inject SettingsService Settings
+
+@if (Changes.HasSources)
+{
+    <div class="od-whatchanged">
+        @if (_list is null)
+        {
+            <FluentButton Appearance="Appearance.Outline" Loading="_loading" OnClick="LoadAsync">What changed in the @Hours hours before?</FluentButton>
+        }
+        else
+        {
+            <div class="od-label">What changed in the @Hours hours before @At.ToLocalTime().ToString("HH:mm")</div>
+            @if (_list.Changes.Count == 0)
+            {
+                <p class="od-muted od-small">Nothing recorded by @string.Join(", ", Changes.SourceNames).</p>
+            }
+            else
+            {
+                <ul class="od-list od-changes">
+                    @foreach (var change in _list.Changes.Take(20))
+                    {
+                        <li>
+                            <span class="od-tag">@KindText(change.Kind)</span>
+                            <span class="od-muted od-small">@Before(change.At)</span>
+                            @if (change.Href is not null)
+                            {
+                                <a href="@change.Href">@change.Title</a>
+                            }
+                            else if (change.Url is not null)
+                            {
+                                <ExternalLink Url="@change.Url">@change.Title</ExternalLink>
+                            }
+                            else
+                            {
+                                <span>@change.Title</span>
+                            }
+                            <span class="od-muted od-small">@string.Join(" · ", new[] { change.EnvironmentName, change.Actor, change.Source }.Where(s => !string.IsNullOrWhiteSpace(s)))</span>
+                        </li>
+                    }
+                </ul>
+                @if (_list.Changes.Count > 20)
+                {
+                    <p class="od-muted od-small">…and @(_list.Changes.Count - 20) more. <a href="timeline?to=@Uri.EscapeDataString(At.ToString("O"))&hours=@Hours">Open the timeline</a></p>
+                }
+            }
+            <BlindSpotList Items="_list.BlindSpots" />
+        }
+        @if (_error is not null)
+        {
+            <WhyPanel Explanation="_error" Open="true" />
+        }
+    </div>
+}
+
+@code {
+    /// <summary>When the problem started (a finding's first seen).</summary>
+    [Parameter, EditorRequired] public DateTimeOffset At { get; set; }
+
+    /// <summary>The problem's environment; null looks in the selected environments.</summary>
+    [Parameter] public string? EnvironmentName { get; set; }
+
+    [Parameter] public int Hours { get; set; } = 6;
+
+    [Inject] private OpsDashboard.Core.Explanations.ExplanationEngine Explanations { get; set; } = default!;
+
+    private ChangeList? _list;
+    private Explanation? _error;
+    private bool _loading;
+
+    protected override void OnParametersSet()
+    {
+        _list = null;
+        _error = null;
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            var environments = EnvironmentName is { } name
+                ? Settings.Current.Environments.Where(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)).ToList()
+                : Settings.SelectedEnvironments();
+            _list = await Changes.BeforeAsync(At, TimeSpan.FromHours(Hours), environments, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _error = Explanations.Explain(ex, "Reading what changed");
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private string Before(DateTimeOffset at)
+    {
+        var minutes = (int)Math.Round((At - at).TotalMinutes);
+        return minutes < 90 ? $"{minutes} min before" : $"{minutes / 60.0:0.#} h before";
+    }
+
+    public static string KindText(ChangeKind kind) => kind switch
+    {
+        ChangeKind.Deployment => "deployment",
+        ChangeKind.Rollout => "rollout",
+        ChangeKind.Infrastructure => "resource",
+        ChangeKind.Configuration => "config",
+        ChangeKind.ProviderEvent => "provider",
+        _ => "change",
+    };
+}

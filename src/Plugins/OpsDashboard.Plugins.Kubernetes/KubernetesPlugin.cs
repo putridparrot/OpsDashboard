@@ -11,7 +11,8 @@ namespace OpsDashboard.Plugins.Kubernetes;
 
 /// <summary>
 /// Kubernetes, read directly from each cluster's API with your own identity (no kubectl needed). Clusters come
-/// from cloud plugins (AKS…) and from kubeconfig contexts you add to an environment.
+/// from cloud plugins (AKS…) and from kubeconfig contexts you add to an environment. When a cluster's API can't be used, what its
+/// cloud's monitoring collected stands in.
 /// </summary>
 public sealed class KubernetesPlugin : IOpsPlugin
 {
@@ -39,9 +40,14 @@ public sealed class KubernetesPlugin : IOpsPlugin
         services.AddSingleton<KubeClientFactory>();
         services.AddSingleton<ClusterDirectory>();
         services.AddSingleton<SnapshotService>();
+        services.AddSingleton<ClusterMonitoring>();
         services.AddSingleton<EventArchive>();
+        services.AddSingleton<HelmHistory>();
+        services.AddSingleton<Core.Changes.IChangeSource, KubeChangeSource>();
         services.AddSingleton<KubernetesService>();
         services.AddSingleton<IMonitorTask, KubernetesCheck>();
+        services.AddSingleton<Core.Investigation.IInvestigationContributor, KubeInvestigationContributor>();
+        services.AddSingleton<Core.Signals.ISignalSource, KubeSignals>();
         services.AddTransient<LogStreamer>();
         services.AddSingleton<IResourceLinkProvider, KubernetesResourceLinks>();
 

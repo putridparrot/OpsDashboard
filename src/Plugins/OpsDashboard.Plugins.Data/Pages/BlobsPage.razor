@@ -1,0 +1,419 @@
+@page "/blobs"
+@implements IDisposable
+@inject BlobService Blobs
+@inject SettingsService Settings
+@inject ExplanationEngine Explanations
+@inject IExternalLinks Links
+@inject PageCache Cache
+@inject TimeProvider Time
+
+<PageHeader Title="Files" Description="Browse storage accounts, look inside files, and watch folders that should keep receiving new ones." ShowEnvironments="true">
+    <WhatItShows>
+        <p>The containers, folders and files of the storage accounts in your environments, newest files first. A text file (JSON, CSV, logs…)
+            can be previewed: its first @(BlobService.PreviewBytes / 1024) KB. <em>Download</em> saves a file to your Downloads folder, never over an existing one.</p>
+        <p><strong>Watch this folder</strong> tells you when no new file arrives for too long, which usually means the job that writes it has
+            stopped. It's a warning when overdue, and an error after twice the time or when the folder is empty. The <em>Watched folders</em>
+            check looks every 30 minutes, sub-folders included.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Accounts are found with Resource Graph; files are read from the account's own address with your sign-in. That needs
+            <strong>Storage Blob Data Reader</strong> on the account or container: Reader only shows the account's settings. Account keys are
+            never used, and nothing is ever written.</p>
+        <p>Many accounts only accept certain networks, so you may need the VPN. A folder listing stops at 1,000 entries, and a watch looks
+            at the first 20,000 files (by name) under its folder, so watch a narrow one.</p>
+        <p>Watches are part of the settings export. Previews aren't kept.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @if (_account is { } a)
+        {
+            <CommandBlock Command="@($"az storage container list --account-name {a.Name} --auth-mode login --query \"[].name\"")" />
+            @if (_container is not null)
+            {
+                <CommandBlock Command="@($"az storage blob list --account-name {a.Name} --container-name {_container} --prefix \"{_prefix}\" --auth-mode login -o table")" />
+            }
+        }
+        else
+        {
+            <p>Open an account and the matching commands appear here.</p>
+        }
+    </SeeItYourself>
+</PageHeader>
+
+@if (Settings.SelectedEnvironments().Count == 0)
+{
+    <p class="od-muted">Pick an environment above.</p>
+}
+else
+{
+    @if (Watches.Count > 0)
+    {
+        <section>
+            <h2>Watched folders</h2>
+            <div class="od-toolbar"><FluentButton Disabled="_watchData.IsRefreshing" OnClick="CheckWatchesAsync">Check now</FluentButton>
+                @if (_watchData.IsRefreshing) { <FluentProgressRing Width="16px" /> }
+            </div>
+            <table class="od-table">
+                <thead><tr><th></th><th>Watch</th><th>Folder</th><th>Newest file</th><th>Expected every</th><th>Environment</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var watch in Watches)
+                    {
+                        var result = _watchData.Value?.FirstOrDefault(r => r.Watch.Id == watch.Id);
+                        var problem = result is null ? null : BlobRules.Evaluate(result, Time.GetUtcNow());
+                        <tr>
+                            <td>@if (problem is { } p) { <SeverityBadge Severity="p.Severity" /> }</td>
+                            <td>@watch.Name @if (result?.Problem is { } why) { <WhyPanel Explanation="why" /> }</td>
+                            <td><button type="button" class="od-link" @onclick="() => OpenWatchAsync(watch)">@watch.Path</button></td>
+                            <td class="od-small" title="@problem?.Detail">@(result is null ? "" : result.Newest?.Item is { } newest ? $"{newest.FileName}, {TimeText.Ago(newest.LastModified ?? default, Time.GetUtcNow())}" : result.Problem is null ? "none" : "couldn't check")</td>
+                            <td class="od-small">@watch.MaxAgeHours.ToString("0.#") hours</td>
+                            <td class="od-small">@watch.Environment</td>
+                            <td><button type="button" class="od-link" @onclick="() => DeleteWatch(watch)">@(_deleting == watch.Id ? "Really stop?" : "Stop watching")</button></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            @if (_watchData.Problem is { } watchProblem)
+            {
+                <WhyPanel Explanation="watchProblem.Explanation" />
+            }
+        </section>
+    }
+
+    <h2>Browse</h2>
+    <RefreshBar Data="_accounts" PageKey="blobs" OnRefresh="RefreshAsync" />
+    <BlindSpotList Items="_accounts.BlindSpots" />
+    @if (_accounts.Value is { } accounts)
+    {
+        @if (accounts.Items.Count == 0)
+        {
+            <p class="od-muted">No storage accounts in these environments.</p>
+        }
+        else
+        {
+            <div class="od-form">
+                <label>Account
+                    <select class="od-select" value="@(_account is null ? "" : Key(_account))" @onchange="e => OpenAsync(accounts.Items.FirstOrDefault(a => Key(a) == e.Value?.ToString()), null)">
+                        <option value="">Pick one…</option>
+                        @foreach (var a in accounts.Items.OrderBy(a => a.EnvironmentName).ThenBy(a => a.Name))
+                        {
+                            <option value="@Key(a)">@a.Name (@a.EnvironmentName)</option>
+                        }
+                    </select>
+                </label>
+                @if (_account is not null && _containers.Value is { } names)
+                {
+                    <label>Container
+                        <select class="od-select" value="@(_container ?? "")" @onchange="e => OpenAsync(_account, e.Value?.ToString())">
+                            <option value="">@(names.Count == 0 ? "No containers" : "Pick one…")</option>
+                            @foreach (var name in names)
+                            {
+                                <option value="@name">@name</option>
+                            }
+                        </select>
+                    </label>
+                }
+                @if (_containers.IsRefreshing || _listing.IsRefreshing)
+                {
+                    <FluentProgressRing Width="16px" />
+                }
+            </div>
+        }
+    }
+    @if ((_containers.Problem ?? _listing.Problem) is { } listProblem)
+    {
+        <WhyPanel Explanation="listProblem.Explanation" Open="true" />
+    }
+
+    @if (_container is not null)
+    {
+        <div class="od-toolbar">
+            <span>
+                <button type="button" class="od-link" @onclick='() => FolderAsync("")'>@_container</button>
+                @foreach (var (name, path) in Crumbs())
+                {
+                    <span class="od-muted"> / </span><button type="button" class="od-link" @onclick="() => FolderAsync(path)">@name</button>
+                }
+            </span>
+            <FluentButton OnClick="StartWatch">Watch this folder</FluentButton>
+            <FluentSearch @bind-Value="_text" @bind-Value:after="StateHasChanged" Immediate="true" Placeholder="Filter this folder…" />
+        </div>
+        @if (_listing.Value is { } listing)
+        {
+            var folders = listing.Folders.Where(f => Has(Last(f))).ToList();
+            var files = listing.Blobs.Where(b => Has(b.FileName)).OrderByDescending(b => b.LastModified).ToList();
+            @if (listing.Truncated)
+            {
+                <p class="od-warn od-small">Only the first 1,000 entries (by name) are listed: there are more.</p>
+            }
+            @if (folders.Count + files.Count == 0)
+            {
+                <p class="od-muted">@(listing.Folders.Count + listing.Blobs.Count == 0 ? "This folder is empty." : "Nothing here matches.")</p>
+            }
+            else
+            {
+                <table class="od-table">
+                    <thead><tr><th>Name</th><th class="od-number">Size</th><th>Modified</th><th>Type</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var f in folders)
+                        {
+                            <tr><td colspan="5"><button type="button" class="od-link" @onclick="() => FolderAsync(f)">📁 @Last(f)</button></td></tr>
+                        }
+                        @foreach (var b in files)
+                        {
+                            <tr>
+                                <td>@if (BlobRules.IsText(b.Name, b.ContentType)) { <button type="button" class="od-link" @onclick="() => PreviewAsync(b)">@b.FileName</button> } else { @b.FileName }</td>
+                                <td class="od-number">@BlobRules.Size(b.Size)</td>
+                                <td class="od-small" title="@b.LastModified?.ToLocalTime().ToString("F")">@(b.LastModified is { } at ? TimeText.Ago(at, Time.GetUtcNow()) : "")</td>
+                                <td class="od-small od-muted">@b.ContentType</td>
+                                <td><button type="button" class="od-link" disabled="@(_downloading is not null)" @onclick="() => DownloadAsync(b)">Download</button></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+    }
+    @if (_downloading is { } name2)
+    {
+        <p><FluentProgressRing Width="16px" /> Downloading @name2… <button type="button" class="od-link" @onclick="() => _download?.Cancel()">Cancel</button></p>
+    }
+    else if (_downloaded is { } path2)
+    {
+        <p class="od-good">Saved to @path2 <button type="button" class="od-link" @onclick="() => Links.ShowFile(path2)">Show it</button></p>
+    }
+    @if (_downloadProblem is { } downloadProblem)
+    {
+        <WhyPanel Explanation="downloadProblem" Open="true" />
+    }
+}
+
+<Flyout Open="_open is not null" OpenChanged="_ => _open = null" Title="@(_open?.FileName ?? "")">
+    @if (_open is { } file)
+    {
+        <p class="od-muted">@BlobRules.Size(file.Size), modified @file.LastModified?.ToLocalTime().ToString("g")@(file.Size > BlobService.PreviewBytes ? $". The first {BlobService.PreviewBytes / 1024} KB:" : "")</p>
+        @if (_preview.IsRefreshing)
+        {
+            <FluentProgressRing Width="20px" />
+        }
+        else if (_preview.Problem is { } previewProblem)
+        {
+            <WhyPanel Explanation="previewProblem.Explanation" Open="true" />
+        }
+        else if (_preview.Value is { } text)
+        {
+            <pre class="od-pre od-preview">@(text.Length == 0 ? "(empty)" : text)</pre>
+        }
+    }
+</Flyout>
+
+<Flyout Open="_watch is not null" OpenChanged="_ => _watch = null" Title="Watch this folder">
+    @if (_watch is { } w)
+    {
+        <div class="od-fields">
+            <p>Tell me when no new file has arrived under <code>@w.Path</code>, sub-folders included.</p>
+            <label>Name <FluentTextField @bind-Value="w.Name" Placeholder="e.g. Nightly export" /></label>
+            <label>A new file is expected at least every this many hours
+                <input type="number" class="od-select" min="0.5" step="0.5" @bind="w.MaxAgeHours" />
+            </label>
+            <div class="od-actions"><FluentButton Appearance="Appearance.Accent" OnClick="SaveWatchAsync">Watch</FluentButton></div>
+        </div>
+    }
+</Flyout>
+
+@code {
+    [SupplyParameterFromQuery(Name = "env")] public string? EnvParameter { get; set; }
+    [SupplyParameterFromQuery(Name = "account")] public string? AccountParameter { get; set; }
+
+    private readonly CancellationTokenSource _leaving = new();
+    private PageData<Gathered<StorageAccountInfo>> _accounts = new();
+    private PageData<IReadOnlyList<string>> _containers = new();
+    private PageData<BlobListing> _listing = new();
+    private PageData<string> _preview = new();
+    private PageData<IReadOnlyList<BlobWatchResult>> _watchData = new();
+    private StorageAccountInfo? _account;
+    private string? _container;
+    private string _prefix = "";
+    private string? _text;
+    private BlobItem? _open;
+    private BlobWatch? _watch;
+    private Guid? _deleting;
+    private CancellationTokenSource? _download;
+    private string? _downloading;
+    private string? _downloaded;
+    private Explanation? _downloadProblem;
+
+    private IReadOnlyList<BlobWatch> Watches =>
+        Blobs.Watches.Where(w => Settings.SelectedEnvironments().Any(e => e.Name.Equals(w.Environment, StringComparison.OrdinalIgnoreCase))).OrderBy(w => w.Name).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        Settings.Changed += OnSettingsChanged;
+        await LoadAsync();
+        if (AccountParameter is not null && _accounts.Value?.Items.FirstOrDefault(a => a.Name.Equals(AccountParameter, StringComparison.OrdinalIgnoreCase)
+                && (EnvParameter is null || a.EnvironmentName.Equals(EnvParameter, StringComparison.OrdinalIgnoreCase))) is { } account)
+            await OpenAsync(account, null);
+    }
+
+    private static string Key(StorageAccountInfo a) => $"{a.EnvironmentName}|{a.Id}";
+
+    private string CacheKey() => string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}"));
+
+    private async Task LoadAsync()
+    {
+        _accounts = Cache.Get<Gathered<StorageAccountInfo>>($"blobs|{CacheKey()}");
+        _watchData = Cache.Get<IReadOnlyList<BlobWatchResult>>($"blob-watches|{CacheKey()}");
+        await Task.WhenAll(
+            _accounts.HasValue || Settings.SelectedEnvironments().Count == 0 ? Task.CompletedTask : RefreshAccountsAsync(),
+            _watchData.HasValue || Watches.Count == 0 ? Task.CompletedTask : CheckWatchesAsync());
+    }
+
+    private Task RefreshAccountsAsync()
+    {
+        var environments = Settings.SelectedEnvironments();
+        return _accounts.RefreshAsync(async ct =>
+        {
+            var found = await Blobs.ListAccountsAsync(environments, ct);
+            return new PageLoad<Gathered<StorageAccountInfo>>(found, found.BlindSpots);
+        }, ex => Explanations.Explain(ex, "Listing storage accounts"), Time, _leaving.Token);
+    }
+
+    /// <summary>The accounts, and the folder that's open.</summary>
+    private async Task RefreshAsync()
+    {
+        await RefreshAccountsAsync();
+        if (_container is not null)
+            await ListAsync();
+    }
+
+    private Task CheckWatchesAsync()
+    {
+        var environments = Settings.SelectedEnvironments();
+        return _watchData.RefreshAsync(async ct => new PageLoad<IReadOnlyList<BlobWatchResult>>(await Blobs.CheckAsync(environments, ct), []),
+            ex => Explanations.Explain(ex, "Checking watched folders"), Time, _leaving.Token);
+    }
+
+    private async Task OpenAsync(StorageAccountInfo? account, string? container, string prefix = "")
+    {
+        var sameAccount = account is not null && _account == account && _containers.HasValue;
+        _account = account;
+        _container = string.IsNullOrEmpty(container) ? null : container;
+        _prefix = prefix;
+        _text = null;
+        _listing = new PageData<BlobListing>();
+        if (account is null)
+            return;
+        if (!sameAccount)
+        {
+            var containers = _containers = new PageData<IReadOnlyList<string>>();
+            await containers.RefreshAsync(async ct => new PageLoad<IReadOnlyList<string>>(await Blobs.ListContainersAsync(account, ct), []),
+                ex => Explanations.Explain(ex, $"Listing {account.Name}'s containers"), Time, _leaving.Token);
+        }
+        if (_container is not null && _account == account)
+            await ListAsync();
+    }
+
+    private Task FolderAsync(string prefix) => OpenAsync(_account, _container, prefix);
+
+    private async Task ListAsync()
+    {
+        if (_account is not { } account || _container is not { } container)
+            return;
+        var (listing, prefix) = (_listing, _prefix);
+        await listing.RefreshAsync(async ct => new PageLoad<BlobListing>(await Blobs.ListAsync(account, container, prefix, ct), []),
+            ex => Explanations.Explain(ex, $"Listing {account.Name}/{container}/{prefix}"), Time, _leaving.Token);
+    }
+
+    private async Task PreviewAsync(BlobItem blob)
+    {
+        if (_account is not { } account || _container is not { } container)
+            return;
+        _open = blob;
+        var preview = _preview = new PageData<string>();
+        await preview.RefreshAsync(async ct => new PageLoad<string>(await Blobs.PreviewAsync(account, container, blob, ct), []),
+            ex => Explanations.Explain(ex, $"Reading {blob.FileName}"), Time, _leaving.Token);
+    }
+
+    private async Task DownloadAsync(BlobItem blob)
+    {
+        if (_account is not { } account || _container is not { } container || _downloading is not null)
+            return;
+        (_downloading, _downloaded, _downloadProblem) = (blob.FileName, null, null);
+        using var download = _download = CancellationTokenSource.CreateLinkedTokenSource(_leaving.Token);
+        try
+        {
+            _downloaded = await Blobs.DownloadAsync(account, container, blob, download.Token);
+        }
+        catch (OperationCanceledException) when (download.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _downloadProblem = Explanations.Explain(ex, $"Downloading {blob.FileName}");
+        }
+        finally
+        {
+            _downloading = null;
+            _download = null;
+        }
+    }
+
+    private Task OpenWatchAsync(BlobWatch watch) =>
+        OpenAsync(_accounts.Value?.Items.FirstOrDefault(a => a.Name.Equals(watch.Account, StringComparison.OrdinalIgnoreCase) && a.EnvironmentName.Equals(watch.Environment, StringComparison.OrdinalIgnoreCase)), watch.Container, watch.Prefix);
+
+    private void StartWatch() => _watch = new BlobWatch
+    {
+        Name = _prefix.Length > 0 ? _prefix.TrimEnd('/') : _container ?? "", Environment = _account?.EnvironmentName ?? "", Account = _account?.Name ?? "", Container = _container ?? "", Prefix = _prefix,
+    };
+
+    private async Task SaveWatchAsync()
+    {
+        if (_watch is not { } watch)
+            return;
+        if (string.IsNullOrWhiteSpace(watch.Name))
+            watch.Name = watch.Path;
+        watch.MaxAgeHours = Math.Clamp(watch.MaxAgeHours, 0.5, 24 * 366);
+        _watch = null;
+        Blobs.Save(watch);
+        await CheckWatchesAsync();
+    }
+
+    private void DeleteWatch(BlobWatch watch)
+    {
+        if (_deleting != watch.Id)
+        {
+            _deleting = watch.Id;
+            return;
+        }
+        _deleting = null;
+        Blobs.Delete(watch.Id);
+    }
+
+    private IEnumerable<(string Name, string Path)> Crumbs()
+    {
+        var path = "";
+        foreach (var part in _prefix.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            yield return (part, path += part + "/");
+    }
+
+    private static string Last(string folder) => folder.TrimEnd('/').Split('/')[^1];
+
+    private bool Has(string name) => string.IsNullOrWhiteSpace(_text) || name.Contains(_text.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private void OnSettingsChanged() => _ = InvokeAsync(async () =>
+    {
+        if (_leaving.IsCancellationRequested)
+            return;
+        if (!ReferenceEquals(_accounts, Cache.Get<Gathered<StorageAccountInfo>>($"blobs|{CacheKey()}")))
+        {
+            await OpenAsync(null, null);
+            await LoadAsync();
+        }
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

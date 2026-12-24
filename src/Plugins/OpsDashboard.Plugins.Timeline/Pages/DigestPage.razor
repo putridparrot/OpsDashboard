@@ -1,0 +1,274 @@
+@page "/digest"
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject DigestService Digests
+@inject TeamsWebhook Teams
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+@inject IJSRuntime JS
+@inject IEnumerable<OpsDashboard.Core.Monitoring.IMonitorTask> Checks
+
+<PageHeader Title="Digest" Description="What happened since yesterday, in one place: findings, changes, issues and more." ShowEnvironments="true">
+    <WhatItShows>
+        <p>For the selected environments since the time you pick (by default since this time yesterday, or since Friday on a Monday):
+            findings that opened or came back, and a section from each plugin that has something to say (changes, new and regressed
+            issues…). Sections that need attention come first.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Built when you open or refresh the page, from this app's findings and each plugin's digest section; a section that can't be
+            built is listed as a blind spot.</p>
+        <p><strong>Every morning</strong> can post it to a Teams channel. That is the only thing this app ever sends anywhere, it's off
+            until you turn it on, and it goes only to the webhook you give. The webhook address works like a password (anyone with it can
+            post to the channel), so it's kept on this machine only: it's not in exported settings and is shown masked. The app must be
+            running (e.g. in the tray) at the hour you pick; if it wasn't, the digest is posted when it next runs that day, covering
+            everything since the last one.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <p>To get a webhook address: in Teams, open the channel's <em>…</em> menu → <em>Workflows</em> → <em>Post to a channel when a
+            webhook request is received</em>, and copy the address it gives you.</p>
+    </SeeItYourself>
+</PageHeader>
+
+<div class="od-toolbar">
+    <select class="od-select" @bind="_state.Since" @bind:after="RefreshAsync" aria-label="Since">
+        <option value="default">since yesterday (Friday on Mondays)</option>
+        <option value="24">last 24 hours</option>
+        <option value="72">last 3 days</option>
+        <option value="168">last 7 days</option>
+    </select>
+    <FluentButton Appearance="Appearance.Outline" Disabled="_data.Value is null" OnClick="CopyAsync">@(_copied ? "Copied" : "Copy as Markdown")</FluentButton>
+</div>
+
+<RefreshBar Data="_data" PageKey="digest" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="_data.BlindSpots" />
+
+@if (_data.Value is { } digest)
+{
+    <p class="od-muted">Since @digest.Scope.Since.ToLocalTime().ToString("ddd d MMM HH:mm") · @string.Join(", ", digest.Scope.Environments.Select(e => e.Name))</p>
+    <div class="od-digest">
+        @foreach (var section in digest.Sections)
+        {
+            <section class="od-digest-section @(section.NeedsAttention ? "attention" : "")">
+                <h2>
+                    @if (section.Href is not null) { <a href="@section.Href">@section.Title</a> } else { @section.Title }
+                    <span class="od-muted od-small">@section.Summary</span>
+                </h2>
+                @if (section.Items.Count > 0)
+                {
+                    <ul class="od-list">
+                        @foreach (var item in section.Items)
+                        {
+                            <li>
+                                <SeverityBadge Severity="item.Severity" />
+                                @if (item.Href is not null) { <a href="@item.Href">@item.Title</a> } else { <span>@item.Title</span> }
+                                <span class="od-muted od-small">@string.Join(" · ", new[] { item.EnvironmentName, item.Detail, item.At?.ToLocalTime().ToString("ddd HH:mm") }.Where(s => !string.IsNullOrWhiteSpace(s)))</span>
+                            </li>
+                        }
+                    </ul>
+                }
+            </section>
+        }
+    </div>
+}
+
+<section class="od-form">
+    <h2>Every morning</h2>
+    <FluentCheckbox @bind-Value="_settings.PostToTeams" Label="Post the digest to Teams each morning" />
+    <div class="od-toolbar">
+        <label class="od-small">at
+            <select class="od-select" @bind="_settings.Hour">
+                @for (var h = 5; h <= 12; h++)
+                {
+                    <option value="@h">@h.ToString("00"):00</option>
+                }
+            </select>
+        </label>
+        <FluentCheckbox @bind-Value="_settings.SkipWeekends" Label="Not at weekends (Monday's covers them)" />
+    </div>
+    <div>
+        <div class="od-label">Environments (none ticked means all)</div>
+        <div class="od-toolbar">
+            @foreach (var env in Settings.Current.Environments)
+            {
+                var on = _settings.Environments.Contains(env.Name, StringComparer.OrdinalIgnoreCase);
+                <button type="button" class="od-chip @(on ? "on" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="() => Toggle(env.Name)">@env.Name</button>
+            }
+        </div>
+    </div>
+    <div class="od-actions">
+        <FluentButton Appearance="Appearance.Accent" OnClick="SaveSettings">Save</FluentButton>
+        @if (_settingsSaved) { <span class="od-good">Saved.</span> }
+    </div>
+
+    <div class="od-label">Teams webhook (kept on this machine only)</div>
+    @if (Teams.Masked is { } masked)
+    {
+        <p><code>@masked</code>
+            <FluentButton Appearance="Appearance.Lightweight" OnClick="Forget">Forget it</FluentButton>
+            <FluentButton Appearance="Appearance.Lightweight" Loading="_posting" Disabled="_data.Value is null" OnClick="PostNowAsync">Post this digest now</FluentButton></p>
+    }
+    else
+    {
+        <div class="od-toolbar">
+            <input type="password" class="od-select" style="min-width: 28rem;" placeholder="https://…" autocomplete="off" @bind="_webhook" aria-label="Teams webhook address" />
+            <FluentButton OnClick="SaveWebhook">Save address</FluentButton>
+        </div>
+    }
+    @if (_message is not null)
+    {
+        <p class="@(_messageGood ? "od-good" : "od-bad")">@_message</p>
+    }
+    @if (DailyCheck?.State is { } state)
+    {
+        <p class="od-muted od-small">
+            @(state.LastPosted is { } posted ? $"Last posted {posted.ToLocalTime():ddd d MMM HH:mm}." : "Not posted yet.")
+            @if (state.Problem is not null) { <span class="od-bad"> Last attempt failed: @state.Problem</span> }
+        </p>
+    }
+</section>
+
+@code {
+    private sealed class DigestState
+    {
+        public string Since { get; set; } = "default";
+    }
+
+    private DigestState _state = default!;
+    private PageData<DigestReport> _data = new();
+    private readonly CancellationTokenSource _leaving = new();
+    private DigestSettings _settings = new();
+    private string? _webhook;
+    private string? _message;
+    private bool _messageGood;
+    private bool _posting;
+    private bool _copied;
+    private bool _settingsSaved;
+
+    private DailyDigestCheck? DailyCheck => Checks.OfType<DailyDigestCheck>().FirstOrDefault();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _state = Cache.State<DigestState>("digest");
+        LoadSettings();
+        Settings.Changed += OnSettingsChanged;
+        _data = Cache.Get<DigestReport>(CacheKey());
+        if (!_data.HasValue)
+            await RefreshAsync();
+    }
+
+    private void LoadSettings()
+    {
+        var current = Settings.Current.Digest;
+        _settings = new DigestSettings
+        {
+            PostToTeams = current.PostToTeams,
+            Hour = current.Hour,
+            SkipWeekends = current.SkipWeekends,
+            Environments = current.Environments.ToList(),
+        };
+    }
+
+    private string CacheKey() => $"digest|{_state.Since}|" + string.Join(',', Settings.SelectedEnvironments().Select(e => e.Id));
+
+    private DigestScope Scope()
+    {
+        var environments = Settings.SelectedEnvironments();
+        return int.TryParse(_state.Since, out var hours)
+            ? new DigestScope(environments, Time.GetUtcNow().AddHours(-hours))
+            : Digests.DefaultScope(environments);
+    }
+
+    private Task RefreshAsync()
+    {
+        _data = Cache.Get<DigestReport>(CacheKey());
+        _copied = false;
+        var scope = Scope();
+        return _data.RefreshAsync(
+            async ct =>
+            {
+                var digest = await Digests.BuildAsync(scope, ct);
+                return new PageLoad<DigestReport>(digest, digest.BlindSpots);
+            },
+            ex => Explanations.Explain(ex, "Building the digest"),
+            Time,
+            _leaving.Token);
+    }
+
+    private async Task CopyAsync()
+    {
+        if (_data.Value is not { } digest)
+            return;
+        await JS.InvokeVoidAsync("navigator.clipboard.writeText", DigestService.ToMarkdown(digest, Time.LocalTimeZone));
+        _copied = true;
+    }
+
+    private void Toggle(string name)
+    {
+        if (_settings.Environments.RemoveAll(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) == 0)
+            _settings.Environments.Add(name);
+        _settingsSaved = false;
+    }
+
+    private void SaveSettings()
+    {
+        var edited = _settings;
+        Settings.Update(s => s.Digest = new DigestSettings
+        {
+            PostToTeams = edited.PostToTeams,
+            Hour = Math.Clamp(edited.Hour, 0, 23),
+            SkipWeekends = edited.SkipWeekends,
+            Environments = edited.Environments.ToList(),
+        });
+        _settingsSaved = true;
+        _message = edited.PostToTeams && !Teams.HasAddress ? "Add the Teams webhook address below, or nothing will be posted." : null;
+        _messageGood = false;
+    }
+
+    private void SaveWebhook()
+    {
+        var problem = Teams.SetAddress(_webhook);
+        _message = problem ?? "Saved on this machine.";
+        _messageGood = problem is null;
+        if (problem is null)
+            _webhook = null;
+    }
+
+    private void Forget()
+    {
+        Teams.Forget();
+        _message = "Forgotten. Nothing will be posted until you add one again.";
+        _messageGood = true;
+    }
+
+    private async Task PostNowAsync()
+    {
+        if (_data.Value is not { } digest)
+            return;
+        _posting = true;
+        try
+        {
+            var problem = await Teams.PostAsync(DigestService.ToMarkdown(digest, Time.LocalTimeZone), _leaving.Token);
+            _message = problem ?? "Posted to Teams.";
+            _messageGood = problem is null;
+        }
+        finally
+        {
+            _posting = false;
+        }
+    }
+
+    private void OnSettingsChanged() => InvokeAsync(async () =>
+    {
+        if (!ReferenceEquals(_data, Cache.Get<DigestReport>(CacheKey())))
+            await RefreshAsync();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

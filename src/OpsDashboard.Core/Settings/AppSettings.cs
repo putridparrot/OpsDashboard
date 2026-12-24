@@ -27,6 +27,15 @@ public sealed class AppSettings
     /// <summary>The query library.</summary>
     public List<Queries.SavedQuery> Queries { get; set; } = [];
 
+    /// <summary>The service catalogue: owners, links, health checks, targets and hidden services.</summary>
+    public List<Catalog.ServiceInfo> Services { get; set; } = [];
+
+    /// <summary>How findings clear themselves.</summary>
+    public FindingSettings Findings { get; set; } = new();
+
+    /// <summary>The daily digest. The Teams webhook address is not here: it's kept on this machine only.</summary>
+    public DigestSettings Digest { get; set; } = new();
+
     /// <summary>Each plugin's own settings, by plugin id. Read and write them through <see cref="SettingsService"/>.</summary>
     public Dictionary<string, JsonElement> Plugins { get; set; } = [];
 }
@@ -47,4 +56,28 @@ public sealed class DesktopSettings
 
     /// <summary>Pop up a notification when a new Error or Critical finding opens.</summary>
     public bool NotifyNewProblems { get; set; } = true;
+}
+
+public sealed class FindingSettings
+{
+    /// <summary>Mark a finding Cleared once its check stops reporting it.</summary>
+    public bool AutoClear { get; set; } = true;
+
+    /// <summary>…after it hasn't been reported for this many minutes, so one quiet run doesn't clear it.</summary>
+    public int ClearAfterMinutes { get; set; } = 30;
+}
+
+public sealed class DigestSettings
+{
+    /// <summary>Post the digest to Teams each morning (needs a webhook address on this machine).</summary>
+    public bool PostToTeams { get; set; }
+
+    /// <summary>Local hour of the day to post it, 0–23.</summary>
+    public int Hour { get; set; } = 8;
+
+    /// <summary>Environment names to cover; empty means all.</summary>
+    public List<string> Environments { get; set; } = [];
+
+    /// <summary>Skip Saturdays and Sundays (Monday's digest then covers the weekend).</summary>
+    public bool SkipWeekends { get; set; } = true;
 }

@@ -16,8 +16,9 @@ public static class PodStory
             new(KubeTime.Of(pod.Metadata.CreationTimestamp), "Pod created", Severity.Info),
         };
 
-        if (pod.Status?.Conditions?.FirstOrDefault(c => c.Type == "PodScheduled") is { Status: "True" } scheduled)
-            steps.Add(new StoryStep(KubeTime.Of(scheduled.LastTransitionTime), $"Scheduled on node {pod.Spec?.NodeName}", Severity.Info));
+        // Monitoring knows that a pod was scheduled but not when; a step without a time would read as happening now.
+        if (pod.Status?.Conditions?.FirstOrDefault(c => c.Type == "PodScheduled") is { Status: "True" } scheduled && KubeTime.Of(scheduled.LastTransitionTime) is { } at)
+            steps.Add(new StoryStep(at, $"Scheduled on node {pod.Spec?.NodeName}", Severity.Info));
 
         foreach (var e in events)
         {

@@ -14,6 +14,9 @@ public static class ProviderNames
 public sealed record ProviderResult<T>(T Value, IReadOnlyList<BlindSpot> BlindSpots)
 {
     public bool Truncated { get; init; }
+
+    /// <summary>Read-only commands that show the same data, for "see it yourself".</summary>
+    public IReadOnlyList<string> Commands { get; init; } = [];
 }
 
 public sealed record SignInStatus(bool IsSignedIn, string Method, string? Account = null, string? Tenant = null)
@@ -45,7 +48,11 @@ public interface IScopeDiscovery
     string ShowScopeCommand(CloudScope scope);
 }
 
-public sealed record ResourceQuery(string? Text = null, string? Type = null, int MaxResults = 1000);
+public sealed record ResourceQuery(string? Text = null, string? Type = null, int MaxResults = 1000)
+{
+    /// <summary>Also read each resource's kind, SKU and configuration (more data, so only when needed).</summary>
+    public bool IncludeDetails { get; init; }
+}
 
 public interface IResourceInventoryProvider
 {

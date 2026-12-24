@@ -1,0 +1,70 @@
+@* The telemetry checks' thresholds. Saved with the app's settings, so they're exported and imported with them. *@
+@inject SettingsService Settings
+
+<div class="od-form">
+    <label>A new issue is raised once it has happened this many times in a day
+        <input type="number" class="od-select" min="1" max="10000" @bind="_s.NewIssueMinimum" />
+    </label>
+    <label>Slowdowns: at least this many times the usual duration
+        <input type="number" class="od-select" min="1.1" max="20" step="0.1" @bind="_s.SlowdownRatio" />
+    </label>
+    <label>…and at least this many ms slower
+        <input type="number" class="od-select" min="0" max="60000" step="10" @bind="_s.SlowdownMinIncreaseMs" />
+    </label>
+    <label>Only judge groups with at least this many calls in the last day
+        <input type="number" class="od-select" min="1" @bind="_s.SlowdownMinRecentCalls" />
+    </label>
+    <label>…and this many in the 7 days before
+        <input type="number" class="od-select" min="1" @bind="_s.SlowdownMinBaselineCalls" />
+    </label>
+    <label>Stray telemetry: look back this many hours each run
+        <input type="number" class="od-select" min="0.25" max="24" step="0.25" @bind="_s.StrayWindowHours" />
+    </label>
+    <FluentTextField @bind-Value="_strict" Label="Production-like environments (comma separated): unnamed or local services there are errors" />
+    <div class="od-actions">
+        <FluentButton Appearance="Appearance.Accent" OnClick="Save">Save</FluentButton>
+        <FluentButton OnClick="Reset">Defaults</FluentButton>
+    </div>
+    @if (_saved)
+    {
+        <p class="od-muted od-small">Saved. The checks use it from their next run; refresh the page to apply it here.</p>
+    }
+</div>
+
+@code {
+    private TelemetrySettings _s = new();
+    private string? _strict;
+    private bool _saved;
+
+    protected override void OnInitialized() => Load(Settings.Plugin<TelemetrySettings>(TelemetryPlugin.PluginId));
+
+    private void Load(TelemetrySettings s)
+    {
+        _s = s;
+        _strict = string.Join(", ", s.StrictEnvironments);
+    }
+
+    private void Reset()
+    {
+        Load(new TelemetrySettings());
+        _saved = false;
+    }
+
+    private void Save()
+    {
+        var edited = _s;
+        var strict = (_strict ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        Settings.UpdatePlugin<TelemetrySettings>(TelemetryPlugin.PluginId, s =>
+        {
+            s.NewIssueMinimum = Math.Max(1, edited.NewIssueMinimum);
+            s.SlowdownRatio = Math.Max(1.1, edited.SlowdownRatio);
+            s.SlowdownMinIncreaseMs = Math.Max(0, edited.SlowdownMinIncreaseMs);
+            s.SlowdownMinRecentCalls = Math.Max(1, edited.SlowdownMinRecentCalls);
+            s.SlowdownMinBaselineCalls = Math.Max(1, edited.SlowdownMinBaselineCalls);
+            s.StrayWindowHours = Math.Clamp(edited.StrayWindowHours, 0.25, 24);
+            s.StrictEnvironments = strict;
+        });
+        Load(Settings.Plugin<TelemetrySettings>(TelemetryPlugin.PluginId));
+        _saved = true;
+    }
+}

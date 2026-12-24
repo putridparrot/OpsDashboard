@@ -1,0 +1,35 @@
+@* What the analysis found, most important first. *@
+
+@if (Clues.Count > 0)
+{
+    <ul class="od-clues">
+        @foreach (var clue in Clues)
+        {
+            <li class="od-clue">
+                <SeverityBadge Severity="clue.Severity" />
+                <div>
+                    <strong>@clue.Title</strong>
+                    @if (clue.Href is { Length: > 0 } href)
+                    {
+                        <a class="od-small" href="@href">Open</a>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(clue.Detail))
+                    {
+                        <div class="od-small od-prewrap">@clue.Detail</div>
+                    }
+                    @if (clue.Kind == ClueKind.RootCause && clue.Call is { } call && (call.Failed || call.IsErrorLog))
+                    {
+                        <LikelyCause Text="@CallErrors.Text(call, CallErrors.RelatedException(Calls, call))" Severity="clue.Severity" />
+                    }
+                </div>
+            </li>
+        }
+    </ul>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<Clue> Clues { get; set; } = [];
+
+    /// <summary>The operation's calls, to find the exception logged with a failed call.</summary>
+    [Parameter] public IReadOnlyList<CallRecord> Calls { get; set; } = [];
+}

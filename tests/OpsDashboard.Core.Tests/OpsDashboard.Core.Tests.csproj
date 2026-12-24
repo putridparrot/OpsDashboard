@@ -17,6 +17,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\OpsDashboard.Core\OpsDashboard.Core.csproj" />
+    <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Telemetry\OpsDashboard.Plugins.Telemetry.csproj" />
+    <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Releases\OpsDashboard.Plugins.Releases.csproj" />
+    <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Data\OpsDashboard.Plugins.Data.csproj" />
+    <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Environments\OpsDashboard.Plugins.Environments.csproj" />
+    <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Health\OpsDashboard.Plugins.Health.csproj" />
   </ItemGroup>
 
 </Project>

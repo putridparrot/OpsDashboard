@@ -28,6 +28,8 @@ internal static class ResourceGraph
             kql.Append($"\n| where type =~ {Literal(query.Type.Trim())}");
 
         kql.Append("\n| project id, name, type, location, resourceGroup, subscriptionId, tags");
+        if (query.IncludeDetails)
+            kql.Append(", kind, sku, properties");
         kql.Append("\n| order by name asc");
         return kql.ToString();
     }
@@ -47,7 +49,9 @@ internal static class ResourceGraph
             entraManaged = tobool(properties.aadProfile.managed),
             azureRbac = tobool(properties.aadProfile.enableAzureRBAC),
             localAccountsDisabled = tobool(properties.disableLocalAccounts),
-            powerState = tostring(properties.powerState.code)
+            powerState = tostring(properties.powerState.code),
+            monitoring = tobool(properties.addonProfiles.omsagent.enabled) == true or tobool(properties.addonProfiles.omsAgent.enabled) == true
+                or tobool(properties.azureMonitorProfile.containerInsights.enabled) == true
         | order by name asc
         """.Replace("\r", "");
 
@@ -104,7 +108,12 @@ internal static class ResourceGraph
                 String(row, "subscriptionId"),
                 String(row, "resourceGroup"),
                 tags,
-                SourceName));
+                SourceName)
+            {
+                Kind = String(row, "kind") is { Length: > 0 } kind ? kind : null,
+                Sku = Sku(row),
+                Properties = row.TryGetProperty("properties", out var properties) ? Core.Snapshots.ResourceProperties.Flatten(properties) : new Dictionary<string, string>(),
+            });
         }
         return resources;
     }
@@ -138,6 +147,9 @@ internal static class ResourceGraph
                 GetCredentialsCommand =
                     $"az aks get-credentials --subscription {subscription} -g {group} -n {name} && kubelogin convert-kubeconfig -l azurecli",
                 Properties = properties,
+                MonitoringSource = row.TryGetProperty("monitoring", out var on) && on.ValueKind == JsonValueKind.True ? "Container Insights" : null,
+                ApiSupported = properties["entraManaged"] == "true",
+                Stopped = properties.GetValueOrDefault("powerState") == "Stopped",
             });
         }
         return clusters;
@@ -148,6 +160,16 @@ internal static class ResourceGraph
     {
         var visible = accessible.ToHashSet(StringComparer.OrdinalIgnoreCase);
         return requested.Where(id => !visible.Contains(id)).ToList();
+    }
+
+    private static string? Sku(JsonElement row)
+    {
+        if (!row.TryGetProperty("sku", out var sku) || sku.ValueKind != JsonValueKind.Object)
+            return null;
+        var parts = new[] { "name", "tier", "capacity" }
+            .Select(n => sku.TryGetProperty(n, out var v) && v.ValueKind is JsonValueKind.String or JsonValueKind.Number ? v.ToString() : "")
+            .Where(v => v.Length > 0).Distinct();
+        return string.Join(" / ", parts) is { Length: > 0 } text ? text : null;
     }
 
     private static string? String(JsonElement row, string name) =>

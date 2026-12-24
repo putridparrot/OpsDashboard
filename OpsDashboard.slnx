@@ -8,11 +8,18 @@
   </Folder>
   <Folder Name="/src/Plugins/">
     <Project Path="src/Plugins/OpsDashboard.Plugins.Azure/OpsDashboard.Plugins.Azure.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Data/OpsDashboard.Plugins.Data.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Environments/OpsDashboard.Plugins.Environments.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Inventory/OpsDashboard.Plugins.Inventory.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Kubernetes/OpsDashboard.Plugins.Kubernetes.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Queries/OpsDashboard.Plugins.Queries.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Redis/OpsDashboard.Plugins.Redis.csproj" />
     <Project Path="src/Plugins/OpsDashboard.Plugins.Services/OpsDashboard.Plugins.Services.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Telemetry/OpsDashboard.Plugins.Telemetry.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Timeline/OpsDashboard.Plugins.Timeline.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Health/OpsDashboard.Plugins.Health.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Signals/OpsDashboard.Plugins.Signals.csproj" />
+    <Project Path="src/Plugins/OpsDashboard.Plugins.Releases/OpsDashboard.Plugins.Releases.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/OpsDashboard.Core.Tests/OpsDashboard.Core.Tests.csproj" />

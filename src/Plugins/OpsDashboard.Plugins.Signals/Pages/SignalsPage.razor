@@ -1,0 +1,340 @@
+@page "/signals"
+@implements IDisposable
+@inject SignalService Signals
+@inject MonitorScheduler Scheduler
+@inject SettingsService Settings
+@inject PageCache Cache
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="Signals" Description="Numbers measured over time, when they'll hit their limits, and rules that flag when they move." ShowEnvironments="true">
+    <WhatItShows>
+        <p>Values the plugins measure across your environments, kept over time so rules can flag when they move:</p>
+        <ul>
+            @foreach (var source in Signals.Sources)
+            {
+                <li><strong>@source.Name</strong>: @string.Join(", ", source.Metrics.Select(m => m.Title))</li>
+            }
+        </ul>
+        <p><strong>24 h change</strong> is now minus the value 24 hours ago (or the oldest, if history is shorter). <strong>Of limit</strong>
+            is the share of its limit in use, for values that have one. <strong>Full in</strong> is when it reaches the limit if it keeps rising
+            as it did over the last 3 days; it's blank when it isn't rising or there isn't enough history.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>The background "Signals" check reads every source every @Signals.Options.IntervalMinutes minutes while the app is open (change it in
+            Settings here), adds one point to each value's history on this machine, kept for 30 days, and raises a finding for each value a rule
+            fires for. Refresh does the same now. Values that weren't in the latest collection (a deleted queue, a source that
+            couldn't be read) are shown greyed and aren't judged.</p>
+        <p>The forecast is a straight line fitted through the points. It needs at least three points covering a quarter of the period.</p>
+        <p>"Goes up" compares now with the value at the start of the window. Going up from zero counts as any percentage. "Stops changing" waits
+            until there's history for the whole window. Rules are kept with your settings, so they're exported with them; the history isn't.</p>
+        <p>Azure values need Reader. Kubernetes quotas and node capacity need read access inside the cluster.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <p>An Azure Monitor metric, as the app reads it:</p>
+        <CommandBlock Command="az monitor metrics list --resource <resource-id> --metric cpu_percent --aggregation Maximum --interval PT5M --offset 1h -o table" />
+        <p>Compute and network quotas in a region:</p>
+        <CommandBlock Command="az vm list-usage --location <region> -o table" />
+        <CommandBlock Command="az network list-usages --location <region> -o table" />
+        <p>Service Bus queue counts:</p>
+        <CommandBlock Command='az servicebus queue list --namespace-name <namespace> -g <resource-group> --query "[].{name:name, active:countDetails.activeMessageCount, deadLetter:countDetails.deadLetterMessageCount}" -o table' />
+        <p>Kubernetes namespace quotas, and what's requested on each node ("Allocated resources"):</p>
+        <CommandBlock Command="kubectl get resourcequota --all-namespaces" />
+        <CommandBlock Command="kubectl describe nodes" />
+    </SeeItYourself>
+</PageHeader>
+
+<RefreshBar Data="_data" PageKey="signals" OnRefresh="CollectAsync" />
+<BlindSpotList Items="_data.BlindSpots" />
+
+@if (_data.Value is { } view)
+{
+    var names = Settings.SelectedEnvironments().Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var series = view.Series.Where(s => s.EnvironmentName.Length == 0 || names.Contains(s.EnvironmentName)).ToList();
+    var current = SignalService.Current(view.Series).Select(s => s.Key).ToHashSet();
+    var judged = series.Where(s => current.Contains(s.Key)).ToList();
+    var hits = Signals.Evaluate(Signals.Rules, judged);
+    var firing = hits.Select(h => h.Series.Key).ToHashSet();
+    var now = Time.GetUtcNow();
+
+    <section>
+        <div class="od-toolbar">
+            <h2>Rules</h2>
+            <FluentButton Appearance="Appearance.Accent" OnClick="() => Edit(NewRule(null))">New rule</FluentButton>
+            <FluentButton OnClick="() => _samplesOpen = true">Samples…</FluentButton>
+            <FluentButton Appearance="Appearance.Lightweight" OnClick="() => _settingsOpen = true">Settings</FluentButton>
+        </div>
+        @if (Signals.Rules.Count == 0)
+        {
+            <p class="od-muted">No rules yet, so nothing here raises findings. Start from a sample, or click a value below.</p>
+        }
+        else
+        {
+            <ul class="od-list">
+                @foreach (var rule in Signals.Rules.OrderBy(r => r.Name))
+                {
+                    var metric = Signals.Metric(rule.Metric);
+                    var count = hits.Count(h => h.Rule.Id == rule.Id);
+                    <li>
+                        <SeverityBadge Severity="rule.Severity" />
+                        <button type="button" class="od-link" @onclick="() => Edit(rule.Copy())">@rule.Name</button>
+                        <span class="od-small od-muted">@SignalRules.Describe(rule, metric.Title, metric.Unit)</span>
+                        @if (count > 0)
+                        {
+                            <span class="od-tag od-bad">@count firing</span>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+
+    <h2>Values</h2>
+    <div class="od-toolbar">
+        <FluentSearch @bind-Value="_text" Immediate="true" Placeholder="Name, signal or environment…" Style="min-width: 18rem;" />
+        <select class="od-select" aria-label="Signal" @bind="_metric">
+            <option value="">All signals</option>
+            @foreach (var id in series.Select(s => s.Metric).Distinct().OrderBy(id => Signals.Metric(id).Title))
+            {
+                <option value="@id">@Signals.Metric(id).Title</option>
+            }
+        </select>
+        <FluentCheckbox @bind-Value="_onlyChanged" Label="Only changed in 24 h" />
+        <FluentCheckbox @bind-Value="_onlyFiring" Label="Only firing" />
+        <span class="od-small od-muted">@(view.Collected is { } at ? $"Last collected {TimeText.Ago(at, now)}" : "")</span>
+    </div>
+
+    var rows = series
+        .Where(s => _metric.Length == 0 || s.Metric == _metric)
+        .Where(s => Matches(s) && (!_onlyFiring || firing.Contains(s.Key)))
+        .Select(s => (Series: s, Now: s.Latest!.Value, Change: s.Latest.Value - s.ValueAt(now.AddHours(-24))!.Value, Forecast: SignalRules.Forecast(s, now, SignalRules.DefaultForecastHours)))
+        .Where(r => !_onlyChanged || r.Change != 0)
+        .OrderByDescending(r => firing.Contains(r.Series.Key))
+        .ThenBy(r => Signals.Metric(r.Series.Metric).Title).ThenBy(r => r.Series.EnvironmentName).ThenBy(r => r.Series.Subject)
+        .ToList();
+
+    @if (rows.Count == 0)
+    {
+        <p class="od-muted">@(view.Series.Count == 0 ? "Nothing collected yet. Refresh to collect now; it can take a minute." : "No values match.")</p>
+    }
+    else
+    {
+        <table class="od-table">
+            <thead><tr><th></th><th>What</th><th>Signal</th><th>Now</th><th>24 h change</th><th>Of limit</th><th>Full in</th><th>Trend</th><th>Environment</th></tr></thead>
+            <tbody>
+                @foreach (var (s, value, change, forecast) in rows.Take(MaxRows))
+                {
+                    var metric = Signals.Metric(s.Metric);
+                    var stale = !current.Contains(s.Key);
+                    <tr class="od-clickable @(firing.Contains(s.Key) ? "od-row-bad" : "") @(stale ? "od-muted" : "")" @key="s.Key" @onclick="() => Open(s)">
+                        <td>@if (hits.Where(h => h.Series.Key == s.Key).Select(h => (Severity?)h.Rule.Severity).Max() is { } worst) { <SeverityBadge Severity="worst" /> }</td>
+                        <td><button type="button" class="od-link">@s.Subject</button>@if (stale) { <span class="od-tag">not in the latest collection</span> }</td>
+                        <td class="od-small">@metric.Title</td>
+                        <td class="od-nowrap">@SignalRules.Value(value, metric.Unit)</td>
+                        <td class="od-nowrap">@(change == 0 ? "–" : (change > 0 ? "+" : "") + SignalRules.Value(change))</td>
+                        <td>@(s.Limit is > 0 ? $"{100 * value / s.Limit.Value:0.#}%" : "")</td>
+                        <td class="od-nowrap @(forecast?.Until < TimeSpan.FromDays(7) ? "od-bad" : "")">@FullIn(forecast)</td>
+                        <td><Sparkline Values="Trend(s, 48)" Label="@($"{s.Subject}, latest values")" /></td>
+                        <td class="od-small">@s.EnvironmentName</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (rows.Count > MaxRows)
+        {
+            <p class="od-muted">Showing @MaxRows of @rows.Count.ToString("N0"). Filter to narrow it down.</p>
+        }
+    }
+
+    <Flyout @bind-Open="_editorOpen" Title="@(Signals.Rules.Any(r => r.Id == _rule?.Id) ? "Edit rule" : "New rule")">
+        @if (_rule is not null)
+        {
+            <RuleEditor Rule="_rule" Series="judged" Done="() => _editorOpen = false" />
+        }
+    </Flyout>
+}
+
+<Flyout @bind-Open="_detailOpen" Title="@(_detail?.Subject ?? "")">
+    @if (_detail is { } s)
+    {
+        var metric = Signals.Metric(s.Metric);
+        <p><strong>@metric.Title</strong> @if (s.Provider is { } provider) { <ProviderTag Provider="@provider" /> }</p>
+        @if (metric.Description is { } about)
+        {
+            <p class="od-muted">@about</p>
+        }
+        <Sparkline Values="Trend(s, 120)" Label="@($"The latest values of {s.Subject}")" />
+        <dl class="od-facts">
+            <dt>Now</dt><dd>@SignalRules.Value(s.Latest!.Value, metric.Unit) (@TimeText.Ago(s.Latest.At, Time.GetUtcNow()))</dd>
+            @if (s.Limit is { } limit)
+            {
+                <dt>Limit</dt><dd>@SignalRules.Value(limit, metric.Unit)</dd>
+            }
+            @if (SignalRules.Forecast(s, Time.GetUtcNow(), SignalRules.DefaultForecastHours) is { } forecast)
+            {
+                <dt>Full in</dt><dd>@FullIn(forecast)@(forecast.PerDay > 0 ? $", rising {SignalRules.Value(forecast.PerDay, metric.Unit)} a day" : "")</dd>
+            }
+            <dt>Environment</dt><dd>@s.EnvironmentName</dd>
+            <dt>Measured by</dt><dd>@s.Source</dd>
+            @if (s.ResourceId is not null)
+            {
+                <dt>Resource</dt><dd><PortalLink Provider="@s.Provider" ResourceId="@s.ResourceId" ShowText="true" /></dd>
+            }
+        </dl>
+        <div class="od-actions">
+            <FluentButton Appearance="Appearance.Accent" OnClick="() => Edit(NewRule(s))">New rule for this</FluentButton>
+            @if (s.Href is { } href)
+            {
+                <a href="@href">Look closer</a>
+            }
+        </div>
+        <h3>Latest values</h3>
+        <table class="od-table">
+            <thead><tr><th>When</th><th>Value</th></tr></thead>
+            <tbody>
+                @foreach (var point in s.Points.TakeLast(20).Reverse())
+                {
+                    <tr><td class="od-small">@point.At.ToLocalTime().ToString("ddd d MMM HH:mm")</td><td>@SignalRules.Value(point.Value, metric.Unit)</td></tr>
+                }
+            </tbody>
+        </table>
+    }
+</Flyout>
+
+<Flyout @bind-Open="_samplesOpen" Title="Sample rules">
+    <p class="od-muted">Pick one to open it in the editor. Nothing runs until you save it.</p>
+    @foreach (var metric in Signals.Metrics.Where(m => m.Suggestions.Count > 0))
+    {
+        <h3>@metric.Title</h3>
+        <ul>
+            @foreach (var sample in metric.Suggestions)
+            {
+                <li>
+                    <button type="button" class="od-link" @onclick="() => Edit(FromSample(metric, sample))">@sample.Name</button>
+                    <div class="od-small od-muted">@sample.Description</div>
+                </li>
+            }
+        </ul>
+    }
+</Flyout>
+
+<Flyout @bind-Open="_settingsOpen" Title="Settings">
+    <SignalSettingsPanel />
+</Flyout>
+
+@code {
+    private const int MaxRows = 300;
+
+    private sealed record SignalView(IReadOnlyList<SignalSeries> Series, DateTimeOffset? Collected);
+
+    [SupplyParameterFromQuery(Name = "metric")] public string? MetricParameter { get; set; }
+    [SupplyParameterFromQuery(Name = "q")] public string? QueryParameter { get; set; }
+
+    private readonly CancellationTokenSource _leaving = new();
+    private PageData<SignalView> _data = new();
+    private DateTimeOffset? _run;
+    private string? _text;
+    private string _metric = "";
+    private bool _onlyChanged;
+    private bool _onlyFiring;
+    private SignalSeries? _detail;
+    private SignalRule? _rule;
+    private bool _detailOpen;
+    private bool _editorOpen;
+    private bool _samplesOpen;
+    private bool _settingsOpen;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _text = QueryParameter;
+        _metric = MetricParameter ?? "";
+        _data = Cache.Get<SignalView>("signals");
+        Settings.Changed += OnSettingsChanged;
+        Scheduler.Changed += OnCheckRan;
+        await LoadAsync(collect: false);
+    }
+
+    private Task CollectAsync() => LoadAsync(collect: true);
+
+    /// <summary>Shows the stored history, running the check first when asked to: it collects, and raises findings, in one go.</summary>
+    private Task LoadAsync(bool collect) => _data.RefreshAsync(async ct =>
+    {
+        if (collect)
+            await Scheduler.RunNowAsync(SignalCheck.CheckId, ct);
+        var run = LatestRun();
+        _run = run?.StartedAt;
+        if (collect && run is { Succeeded: false })
+            throw run.Explanation is { } why ? new ExplainedException(why) : new InvalidOperationException(run.Error);
+        var series = await Task.Run(Signals.Series, ct);
+        return new PageLoad<SignalView>(new SignalView(series, series.Max(s => s.Latest?.At)), run?.BlindSpots ?? []);
+    }, ex => Explanations.Explain(ex, "Collecting signals"), Time, _leaving.Token);
+
+    private CheckRun? LatestRun() => Scheduler.LatestRuns().FirstOrDefault(r => r.CheckId == SignalCheck.CheckId);
+
+    private void OnCheckRan() => InvokeAsync(async () =>
+    {
+        if (!_leaving.IsCancellationRequested && !_data.IsRefreshing && LatestRun()?.StartedAt != _run)
+        {
+            await LoadAsync(collect: false);
+            StateHasChanged();
+        }
+    });
+
+    private void OnSettingsChanged() => InvokeAsync(StateHasChanged);
+
+    private bool Matches(SignalSeries s) =>
+        string.IsNullOrWhiteSpace(_text) || new[] { s.Subject, s.EnvironmentName, Signals.Metric(s.Metric).Title }.Any(f => f.Contains(_text.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private void Open(SignalSeries series)
+    {
+        _detail = series;
+        _detailOpen = true;
+    }
+
+    private void Edit(SignalRule rule)
+    {
+        _rule = rule;
+        _detailOpen = _samplesOpen = false;
+        _editorOpen = true;
+    }
+
+    private SignalRule NewRule(SignalSeries? from)
+    {
+        var hasLimit = from?.Limit is > 0;
+        return new SignalRule
+        {
+            Name = from is null ? "" : Signals.Metric(from.Metric).Title + (hasLimit ? " near its limit" : " rising"),
+            Metric = from?.Metric ?? (_metric.Length > 0 ? _metric : Signals.Metrics.FirstOrDefault()?.Id ?? ""),
+            Subject = from?.Subject,
+            Environments = from is { EnvironmentName.Length: > 0 } ? [from.EnvironmentName] : [],
+            Condition = hasLimit ? SignalCondition.PercentOfLimitAbove : SignalCondition.IncreasedBy,
+            Threshold = hasLimit ? 80 : 0,
+        };
+    }
+
+    private static SignalRule FromSample(SignalMetric metric, SignalSuggestion sample) => new()
+    {
+        Name = sample.Name, Description = sample.Description, Metric = metric.Id, Subject = sample.Subject,
+        Condition = sample.Condition, Threshold = sample.Threshold, WindowHours = sample.WindowHours, Severity = sample.Severity,
+    };
+
+    /// <summary>Bars are whole numbers, so fractions are scaled up.</summary>
+    private static IReadOnlyList<long> Trend(SignalSeries s, int points) => s.Points.TakeLast(points).Select(p => (long)Math.Round(Math.Max(p.Value, 0) * 100)).ToList();
+
+    private static string FullIn(SignalForecast? forecast) => forecast?.Until switch
+    {
+        null => "",
+        { Ticks: 0 } => "full now",
+        { TotalDays: >= 60 } t => $"{t.TotalDays / 30:0} months",
+        { TotalDays: >= 2 } t => $"{t.TotalDays:0} days",
+        { } t => $"{Math.Max(t.TotalHours, 1):0} h",
+    };
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        Scheduler.Changed -= OnCheckRan;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

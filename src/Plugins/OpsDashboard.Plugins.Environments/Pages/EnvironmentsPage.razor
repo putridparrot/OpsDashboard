@@ -1,0 +1,454 @@
+@page "/environments"
+@implements IDisposable
+@inject SnapshotService Snapshots
+@inject SnapshotStore Store
+@inject SettingsService Settings
+@inject ExplanationEngine Explanations
+@inject PageCache Cache
+@inject TimeProvider Time
+
+<PageHeader Title="Changes and cost" Description="What's in each environment, what changed between two points in time, and what it costs." ShowEnvironments="true">
+    <WhatItShows>
+        <p>A <strong>snapshot</strong> is a list of everything in an environment, with each resource's size, tags and configuration, and what it
+            cost per day. One is taken every 12 hours while the app is open, or when you press <em>Take a snapshot</em>.</p>
+        <p><strong>Changes</strong> compares any two snapshots: what was added, removed or changed, with the settings that differ. Values that
+            change by themselves (timestamps, provisioning state) are left out.</p>
+        <p><strong>Cost</strong> shows actual cost per day. A resource group is flagged when its latest full day is at least
+            @Options.SpikePercent.ToString("0.#")% and @Options.SpikeAmount.ToString("0.##") (in your bill's currency) above the average of the 7 days before: an error when it more than doubled.
+            So is a service that cost nothing for a week and now does. Today isn't counted, as it isn't complete.</p>
+        <p>A resource removed or resized since the day before is raised as a finding. It clears by itself about a day later.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>On Azure, resources come from Resource Graph and cost from Cost Management, with your own sign-in. <strong>Reader</strong> is enough for
+            both, though some agreements hide cost from it.</p>
+        <p>Snapshots are kept on this machine only: the last @SnapshotStore.KeepPerEnvironment per environment. Settings that could hold a secret (keys, passwords,
+            connection strings, the values of environment variables) are replaced by <code>@ResourceProperties.Hidden</code> before they're stored, so a change
+            to one of those isn't shown.</p>
+        <p>If a snapshot couldn't read everything, or the environment's scopes changed, resources that only look added or removed aren't
+            listed, and the page says so.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @if (Current is { } environment)
+        {
+            @foreach (var command in Snapshots.Commands(environment))
+            {
+                <CommandBlock Command="@command" />
+            }
+        }
+        <CommandBlock Command="@CostCommand" />
+        <p class="od-small od-muted">Cost Management's query only reads. The portal shows the same under Cost Management → Cost analysis.</p>
+    </SeeItYourself>
+</PageHeader>
+
+@if (Settings.SelectedEnvironments().Count == 0)
+{
+    <p class="od-muted">Pick an environment above.</p>
+}
+else if (Covered.Count == 0)
+{
+    <p class="od-muted">None of these environments has scopes a cloud plugin lists resources for.</p>
+}
+else if (Current is { } env)
+{
+    <div class="od-toolbar">
+        @if (Covered.Count > 1)
+        {
+            <label>Environment
+                <select class="od-select" value="@env.Name" @onchange="e => Pick(e.Value?.ToString())">
+                    @foreach (var e in Covered)
+                    {
+                        <option value="@e.Name">@e.Name</option>
+                    }
+                </select>
+            </label>
+        }
+        <FluentButton Appearance="Appearance.Accent" Disabled="Taking.IsRefreshing" OnClick="TakeAsync">Take a snapshot</FluentButton>
+        <FluentButton Appearance="Appearance.Lightweight" OnClick="OpenSettings">Settings</FluentButton>
+        @if (Taking.IsRefreshing)
+        {
+            <FluentProgressRing Width="16px" />
+            <span class="od-muted">Reading @env.Name's resources and cost…</span>
+        }
+        else if (_list.Count > 0)
+        {
+            <span class="od-muted">Last one @TimeText.Ago(_list[0].TakenAt, Time.GetUtcNow())</span>
+        }
+    </div>
+
+    @if (Taking.Problem is { } problem)
+    {
+        <FluentMessageBar Intent="MessageIntent.Warning" AllowDismiss="false" Title="The snapshot failed">Nothing was kept from it.</FluentMessageBar>
+        <WhyPanel Explanation="problem.Explanation" Open="true" />
+    }
+
+    @if (_after is { } after)
+    {
+        <BlindSpotList Items="[.. after.BlindSpots, .. after.CostBlindSpots]" />
+        var today = DateOnly.FromDateTime(after.TakenAt.UtcDateTime);
+        var alerts = _alerts;
+
+        <section class="od-tiles" aria-label="Summary">
+            <div class="od-tile od-tile-info"><span class="od-tile-count">@after.Resources.Count.ToString("N0")</span><span class="od-tile-label">Resources</span></div>
+            <div class="od-tile od-tile-warning @(_diff.HasChanges ? "" : "zero")"><span class="od-tile-count">@_diff.Total.ToString("N0")</span><span class="od-tile-label">Changes shown below</span></div>
+            <div class="od-tile od-tile-info"><span class="od-tile-count">@Whole(CostAnalyzer.MonthToDate(after.Costs, today))</span><span class="od-tile-label">Cost this month</span></div>
+            <div class="od-tile od-tile-@(alerts.Any(a => a.Severity >= Severity.Error) ? "error" : "warning") @(alerts.Count == 0 ? "zero" : "")"><span class="od-tile-count">@alerts.Count</span><span class="od-tile-label">Cost jumps and new costs</span></div>
+        </section>
+
+        <div class="od-tabs" role="tablist">
+            @foreach (var (key, title) in Tabs)
+            {
+                <button type="button" role="tab" aria-selected="@(_tab == key ? "true" : "false")" class="od-chip @(_tab == key ? "on" : "")" @onclick="() => _tab = key">@title</button>
+            }
+        </div>
+
+        @if (_tab == "changes")
+        {
+            <div class="od-form">
+                <label>From
+                    <select class="od-select" value="@_before?.Id" @onchange="e => Compare(Parse(e), _after?.Id)">
+                        @foreach (var s in _list.Where(s => s.TakenAt < after.TakenAt))
+                        {
+                            <option value="@s.Id">@Label(s)</option>
+                        }
+                    </select>
+                </label>
+                <label>to
+                    <select class="od-select" value="@after.Id" @onchange="e => Compare(null, Parse(e))">
+                        @foreach (var s in _list)
+                        {
+                            <option value="@s.Id">@Label(s)</option>
+                        }
+                    </select>
+                </label>
+                <FluentSearch @bind-Value="_text" @bind-Value:after="StateHasChanged" Immediate="true" Placeholder="Name, type or group…" />
+            </div>
+            @foreach (var note in _diff.Notes)
+            {
+                <p class="od-warn od-small">@note</p>
+            }
+            @if (_before is null)
+            {
+                <p class="od-muted">This is the first snapshot, so there's nothing to compare it with yet.</p>
+            }
+            else if (!_diff.HasChanges)
+            {
+                <p class="od-good">Nothing changed between these snapshots.</p>
+            }
+            else
+            {
+                @ChangeTable("Removed", _diff.Removed)
+                @ChangeTable("Changed", _diff.Modified)
+                @ChangeTable("Added", _diff.Added)
+            }
+        }
+        else if (_tab == "cost")
+        {
+            var currencies = after.Costs.GroupBy(c => c.Currency).OrderByDescending(g => g.Sum(c => c.Amount)).Select(g => g.Key).ToList();
+            @if (currencies.Count == 0)
+            {
+                <p class="od-muted">@(Options.IncludeCost ? "No cost was read with this snapshot." : "Reading cost is turned off in this page's settings.")</p>
+            }
+            else
+            {
+                var currency = _currency is not null && currencies.Contains(_currency) ? _currency : currencies[0];
+                var lines = after.Costs.Where(c => c.Currency == currency).ToList();
+                @foreach (var a in alerts)
+                {
+                    <div class="od-card"><SeverityBadge Severity="a.Severity" /><strong>@a.Title</strong><span class="od-muted">@a.Detail</span></div>
+                }
+                <div class="od-form">
+                    <label>Show by
+                        <select class="od-select" @bind="_by">
+                            <option value="service">Service</option>
+                            <option value="group">Resource group</option>
+                        </select>
+                    </label>
+                    @if (currencies.Count > 1)
+                    {
+                        <label>Currency
+                            <select class="od-select" value="@currency" @onchange="e => _currency = e.Value?.ToString()">
+                                @foreach (var c in currencies)
+                                {
+                                    <option value="@c">@c</option>
+                                }
+                            </select>
+                        </label>
+                    }
+                </div>
+                @if (CostAnalyzer.Chart(lines, today, By) is { } chart)
+                {
+                    <h3>Cost per day (@currency)</h3>
+                    <TimeChart Data="chart" />
+                }
+                var latestDay = CostAnalyzer.LatestDay(lines, today);
+                <table class="od-table">
+                    <thead><tr><th>@(_by == "group" ? "Resource group" : "Service")</th><th class="od-number">This month</th><th class="od-number">@latestDay.ToString("ddd d MMM")</th><th class="od-number">7-day average</th><th class="od-number">Difference</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in CostAnalyzer.Breakdown(lines, today, By).Take(200))
+                        {
+                            <tr>
+                                <td>@row.Name</td>
+                                <td class="od-number">@row.MonthToDate.ToString("N2")</td>
+                                <td class="od-number">@row.Latest.ToString("N2")</td>
+                                <td class="od-number">@row.Average.ToString("N2")</td>
+                                <td class="od-number">@(row.ChangePercent is { } p ? $"{(p > 0 ? "+" : "")}{p:0}%" : "–")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <p class="od-muted od-small">Actual cost by UTC day, as of @after.TakenAt.ToLocalTime().ToString("ddd d MMM HH:mm"). Cost can arrive a day or two late, and the latest day can still go up.</p>
+            }
+        }
+        else
+        {
+            var found = after.Resources.Where(r => Matches(r)).ToList();
+            <div class="od-toolbar">
+                <FluentSearch @bind-Value="_text" @bind-Value:after="StateHasChanged" Immediate="true" Placeholder="Name, type or group…" />
+                <span class="od-muted">@found.Count.ToString("N0") of @after.Resources.Count.ToString("N0") resources, @found.Select(r => r.Type).Distinct().Count() types</span>
+            </div>
+            <table class="od-table">
+                <thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Group</th><th>Location</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var r in found.OrderBy(r => r.Type).ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase).Take(500))
+                    {
+                        <tr>
+                            <td><button type="button" class="od-link" @onclick="() => _open = r">@r.Name</button></td>
+                            <td class="od-small">@r.Type</td>
+                            <td class="od-small">@r.Sku</td>
+                            <td class="od-small">@r.Group</td>
+                            <td class="od-small">@r.Location</td>
+                            <td><PortalLink Provider="@r.Provider" ResourceId="@r.Id" /></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            @if (found.Count > 500)
+            {
+                <p class="od-muted od-small">Showing the first 500. Search to narrow them down.</p>
+            }
+        }
+    }
+    else if (!Taking.IsRefreshing)
+    {
+        <p class="od-muted">No snapshot of @env.Name yet. Take one now to have something to compare with later.</p>
+    }
+}
+
+<Flyout Open="_open is not null" OpenChanged="_ => _open = null" Title="@(_open?.Name ?? "")">
+    @if (_open is { } r)
+    {
+        <dl class="od-facts">
+            <dt>Type</dt><dd>@r.Type</dd>
+            @if (r.Kind is { } kind) { <dt>Kind</dt><dd>@kind</dd> }
+            @if (r.Sku is { } sku) { <dt>Size</dt><dd>@sku</dd> }
+            <dt>Group</dt><dd>@r.Group</dd>
+            <dt>Location</dt><dd>@r.Location</dd>
+            @foreach (var tag in r.Tags)
+            {
+                <dt>Tag: @tag.Key</dt><dd>@tag.Value</dd>
+            }
+        </dl>
+        <h3>Configuration in this snapshot</h3>
+        <table class="od-table">
+            <tbody>
+                @foreach (var p in r.Properties)
+                {
+                    <tr><td class="od-small">@p.Key</td><td class="od-small">@p.Value</td></tr>
+                }
+            </tbody>
+        </table>
+    }
+</Flyout>
+
+<Flyout @bind-Open="_settingsOpen" Title="Settings">
+    @if (_edit is { } s)
+    {
+        <div class="od-fields">
+            <label class="od-check"><input type="checkbox" @bind="s.IncludeCost" /> Read cost with each snapshot</label>
+            <label>Flag a resource group whose day costs at least this % more than its 7-day average
+                <input type="number" class="od-select" min="1" max="1000" @bind="s.SpikePercent" />
+            </label>
+            <label>…and at least this much more, in your bill's currency
+                <input type="number" class="od-select" min="0" @bind="s.SpikeAmount" />
+            </label>
+            <label>Don't compare these resource types (one per line)
+                <textarea class="od-query-text" rows="4" @bind="_ignore"></textarea>
+            </label>
+            <div class="od-actions"><FluentButton Appearance="Appearance.Accent" OnClick="SaveSettings">Save</FluentButton></div>
+        </div>
+    }
+</Flyout>
+
+@code {
+    private static readonly (string Key, string Title)[] Tabs = [("changes", "Changes"), ("cost", "Cost"), ("inventory", "Resources")];
+
+    [SupplyParameterFromQuery(Name = "env")] public string? EnvParameter { get; set; }
+    [SupplyParameterFromQuery(Name = "tab")] public string? TabParameter { get; set; }
+
+    /// <summary>The later snapshot to compare, from a Timeline entry.</summary>
+    [SupplyParameterFromQuery(Name = "to")] public string? ToParameter { get; set; }
+
+    private bool _left;
+    private string? _picked;
+    private string _tab = "changes";
+    private string _by = "service";
+    private string? _currency;
+    private string? _text;
+    private IReadOnlyList<SnapshotSummary> _list = [];
+    private Snapshot? _before;
+    private Snapshot? _after;
+    private SnapshotDiff _diff = SnapshotDiff.None;
+    private IReadOnlyList<CostAlert> _alerts = [];
+    private SnapshotResource? _open;
+    private bool _settingsOpen;
+    private Guid? _loadedFor;
+    private EnvironmentsSettings? _edit;
+    private string? _ignore;
+
+    private EnvironmentsSettings Options => Snapshots.Options;
+
+    private IReadOnlyList<EnvironmentDefinition> Covered => Settings.SelectedEnvironments().Where(Snapshots.Covers).ToList();
+
+    private EnvironmentDefinition? Current => Covered.FirstOrDefault(e => e.Name.Equals(_picked, StringComparison.OrdinalIgnoreCase)) ?? Covered.FirstOrDefault();
+
+    /// <summary>In the page cache, so it carries on (and is still shown as running) when you leave the page and come back.</summary>
+    private PageData<bool> Taking => Cache.Get<bool>($"environments|{Current?.Id}");
+
+    private Func<CostLine, string> By => _by == "group" ? l => l.Group : l => l.Service;
+
+    private const string CostCommand = "az rest --method post --url https://management.azure.com/subscriptions/<subscription>/providers/Microsoft.CostManagement/query?api-version=2023-11-01 --body @cost-query.json";
+
+    protected override void OnInitialized()
+    {
+        _picked = EnvParameter;
+        if (Tabs.Any(t => t.Key == TabParameter))
+            _tab = TabParameter!;
+        Settings.Changed += OnSettingsChanged;
+        Store.Changed += OnSnapshotTaken;
+        Load(Guid.TryParse(ToParameter, out var to) ? to : null);
+    }
+
+    private void Pick(string? name)
+    {
+        _picked = name;
+        Load();
+    }
+
+    /// <summary>The environment's snapshots, comparing the newest (or the one asked for) with the one before it.</summary>
+    private void Load(Guid? to = null)
+    {
+        _loadedFor = Current?.Id;
+        _list = Current is { } env ? Snapshots.List(env) : [];
+        Compare(null, to);
+    }
+
+    private void Compare(Guid? from, Guid? to)
+    {
+        var after = _list.FirstOrDefault(s => s.Id == to) ?? _list.FirstOrDefault();
+        var before = after is null ? null : _list.FirstOrDefault(s => s.Id == from && s.TakenAt < after.TakenAt) ?? _list.FirstOrDefault(s => s.TakenAt < after.TakenAt);
+        _after = after is null ? null : _after?.Id == after.Id ? _after : Snapshots.Get(after.Id);
+        _before = before is null ? null : _before?.Id == before.Id ? _before : Snapshots.Get(before.Id);
+        _diff = _before is not null && _after is not null ? Snapshots.Compare(_before, _after) : SnapshotDiff.None;
+        _alerts = _after is null ? [] : Snapshots.CostAlerts(_after);
+    }
+
+    private async Task TakeAsync()
+    {
+        if (Current is not { } env)
+            return;
+        // Not cancelled by leaving the page: the snapshot is kept either way.
+        await Taking.RefreshAsync(async ct =>
+        {
+            await Snapshots.TakeAsync(env, ct);
+            return new PageLoad<bool>(true, []);
+        }, ex => Explanations.Explain(ex, $"Taking a snapshot of {env.Name}"), Time, CancellationToken.None);
+    }
+
+    private void OnSnapshotTaken() => Later(() => Load());
+
+    private void OnSettingsChanged() => Later(() =>
+    {
+        if (_loadedFor != Current?.Id)
+            Load();
+        else
+            Compare(_before?.Id, _after?.Id);
+    });
+
+    private void Later(Action change) => _ = InvokeAsync(() =>
+    {
+        if (_left)
+            return;
+        change();
+        StateHasChanged();
+    });
+
+    private void OpenSettings()
+    {
+        _edit = Options;
+        _ignore = string.Join(Environment.NewLine, _edit.IgnoreTypes);
+        _settingsOpen = true;
+    }
+
+    private void SaveSettings()
+    {
+        if (_edit is not { } edited)
+            return;
+        Settings.UpdatePlugin<EnvironmentsSettings>(EnvironmentsPlugin.PluginId, s =>
+        {
+            s.IncludeCost = edited.IncludeCost;
+            s.SpikePercent = Math.Clamp(edited.SpikePercent, 1, 1000);
+            s.SpikeAmount = Math.Max(0, edited.SpikeAmount);
+            s.IgnoreTypes = (_ignore ?? "").Split(['\n', '\r', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        });
+        _settingsOpen = false;
+    }
+
+    private bool Matches(SnapshotResource r) => string.IsNullOrWhiteSpace(_text)
+        || new[] { r.Name, r.Type, r.Group, r.Sku }.Any(f => f?.Contains(_text.Trim(), StringComparison.OrdinalIgnoreCase) == true);
+
+    private static Guid? Parse(ChangeEventArgs e) => Guid.TryParse(e.Value?.ToString(), out var id) ? id : null;
+
+    private static string Label(SnapshotSummary s) =>
+        $"{s.TakenAt.ToLocalTime():ddd d MMM HH:mm} · {s.Resources:N0} resources{(s.Changes is { } c ? $" · {c}" : "")}{(s.Complete ? "" : " · incomplete")}";
+
+    private static string Whole(IReadOnlyList<Money> amounts) => amounts.Count == 0 ? "–" : $"{amounts[0].Amount:N0} {amounts[0].Currency}{(amounts.Count > 1 ? " +" : "")}";
+
+    private RenderFragment ChangeTable(string title, IReadOnlyList<ResourceChange> changes) => __builder =>
+    {
+        var shown = changes.Where(c => Matches(c.Resource)).ToList();
+        if (shown.Count == 0)
+            return;
+        <h3>@title (@shown.Count.ToString("N0"))</h3>
+        <table class="od-table">
+            <thead><tr><th>Resource</th><th>Type</th><th>Group</th><th>What changed</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var c in shown.Take(300))
+                {
+                    <tr>
+                        <td><button type="button" class="od-link" @onclick="() => _open = c.Resource">@c.Resource.Name</button></td>
+                        <td class="od-small">@c.Resource.ShortType</td>
+                        <td class="od-small">@c.Resource.Group</td>
+                        <td class="od-small">
+                            @foreach (var change in c.Changes)
+                            {
+                                <div class="@(c.Significant && change.StartsWith("SKU", StringComparison.Ordinal) ? "od-warn" : "")">@change</div>
+                            }
+                        </td>
+                        <td><PortalLink Provider="@c.Resource.Provider" ResourceId="@c.Resource.Id" /></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (shown.Count > 300)
+        {
+            <p class="od-muted od-small">Showing the first 300 of @shown.Count.ToString("N0").</p>
+        }
+    };
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        Store.Changed -= OnSnapshotTaken;
+        _left = true;
+    }
+}

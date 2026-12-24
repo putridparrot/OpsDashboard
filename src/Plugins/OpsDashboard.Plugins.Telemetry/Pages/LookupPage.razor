@@ -1,0 +1,131 @@
+@page "/lookup"
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject TelemetryService Telemetry
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+@inject NavigationManager Navigation
+
+<PageHeader Title="Lookup" Description="Paste anything from a support ticket (an operation id, user, email, order number or error text) and find it in every selected environment." ShowEnvironments="true">
+    <WhatItShows>
+        <p>Operations in the selected environments that mention what you pasted, failures first, newest first. Each opens in Investigate
+            (where it went wrong, how widespread, what changed) or as a plain list of its calls.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>The same read-only search as Investigate, over the last @(_state.Hours) hours in every selected environment at once. It matches
+            operation, user and session ids exactly, and URLs, messages and custom properties by "contains", so a short or common word
+            matches a lot: paste an id where you can. The search box in the top bar opens this page.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <p>Investigate shows the queries behind each operation.</p>
+    </SeeItYourself>
+</PageHeader>
+
+<form class="od-toolbar" @onsubmit="SearchAsync">
+    <FluentSearch @bind-Value="_state.Text" Placeholder="Operation id, user, email, URL or error text…" Style="min-width: 26rem;" />
+    <select class="od-select" @bind="_state.Hours" aria-label="How far back">
+        <option value="1">last hour</option>
+        <option value="24">last 24 hours</option>
+        <option value="72">last 3 days</option>
+        <option value="168">last 7 days</option>
+    </select>
+    <FluentButton Type="ButtonType.Submit" Appearance="Appearance.Accent" Disabled="@string.IsNullOrWhiteSpace(_state.Text)">Look up</FluentButton>
+</form>
+
+@if (_data.IsRefreshing || _data.HasValue || _data.Problem is not null)
+{
+    <RefreshBar Data="_data" PageKey="lookup" OnRefresh="RunAsync" />
+    <BlindSpotList Items="_data.BlindSpots" />
+    @if (_data.Value is { } found)
+    {
+        @if (found.Sum(f => f.Matches.Count) == 0)
+        {
+            <p class="od-muted">Nothing mentions “@_searched” in the last @_state.Hours hours. Try a longer time, or less of the text.</p>
+        }
+        @foreach (var (env, matches) in found.Where(f => f.Matches.Count > 0))
+        {
+            <h2>@env.Name <span class="od-muted od-small">@matches.Count operation@(matches.Count == 1 ? "" : "s")</span></h2>
+            <table class="od-table">
+                <thead><tr><th>When</th><th>Operation</th><th>User</th><th>Service</th><th class="od-number">Failures</th><th>Id</th></tr></thead>
+                <tbody>
+                    @foreach (var m in matches)
+                    {
+                        <tr class="od-clickable @(m.Failures > 0 ? "od-row-bad" : "")" @onclick="() => Investigate(env, m)">
+                            <td class="od-small">@m.Start.ToLocalTime().ToString("g")</td>
+                            <td><button type="button" class="od-link">@(m.Name.Length > 0 ? m.Name : "(no request)")</button></td>
+                            <td class="od-small">@m.User</td>
+                            <td class="od-small">@m.Role</td>
+                            <td class="od-number @(m.Failures > 0 ? "od-bad" : "")">@m.Failures</td>
+                            <td @onclick:stopPropagation="true"><OperationId Id="@m.OperationId" Environment="@env.Name" /></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "q")] public string? TextParameter { get; set; }
+
+    private sealed class LookupState
+    {
+        public string? Text { get; set; }
+        public int Hours { get; set; } = 24;
+    }
+
+    public sealed record Found(EnvironmentDefinition Environment, IReadOnlyList<OperationMatch> Matches);
+
+    private LookupState _state = default!;
+    private PageData<IReadOnlyList<Found>> _data = new();
+    private readonly CancellationTokenSource _leaving = new();
+    private string? _searched;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _state = Cache.State<LookupState>("lookup");
+        _data = Cache.Get<IReadOnlyList<Found>>("lookup");
+        _searched ??= _state.Text;
+        if (TextParameter is { Length: > 0 } text && text != _searched)
+        {
+            _state.Text = text;
+            await SearchAsync();
+        }
+    }
+
+    private async Task SearchAsync()
+    {
+        _searched = _state.Text?.Trim();
+        await RunAsync();
+    }
+
+    private Task RunAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_searched))
+            return Task.CompletedTask;
+        var environments = Settings.SelectedEnvironments().Where(Telemetry.Covers).ToList();
+        var now = Time.GetUtcNow();
+        var search = new OperationSearch(_searched, now.AddHours(-_state.Hours), now);
+        return _data.RefreshAsync(
+            async ct =>
+            {
+                var results = await Task.WhenAll(environments.Select(async e => (Environment: e, Result: await Telemetry.FindOperationsAsync(e, search, ct))));
+                return new PageLoad<IReadOnlyList<Found>>(
+                    results.Select(r => new Found(r.Environment, r.Result.Value)).ToList(),
+                    results.SelectMany(r => r.Result.BlindSpots).ToList());
+            },
+            ex => Explanations.Explain(ex, "Searching telemetry"),
+            Time,
+            _leaving.Token);
+    }
+
+    private void Investigate(EnvironmentDefinition env, OperationMatch m) =>
+        Navigation.NavigateTo($"investigate?env={Uri.EscapeDataString(env.Name)}&op={Uri.EscapeDataString(m.OperationId)}&at={Uri.EscapeDataString(m.Start.ToString("O"))}");
+
+    public void Dispose()
+    {
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

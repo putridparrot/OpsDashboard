@@ -18,4 +18,7 @@ public interface IResourceLinkProvider
 public interface IExternalLinks
 {
     void Open(string url);
+
+    /// <summary>Shows a file this app saved in Explorer, Finder or the file manager.</summary>
+    void ShowFile(string path) { }
 }

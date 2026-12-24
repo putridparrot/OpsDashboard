@@ -1,0 +1,10 @@
+@if (Name is not null)
+{
+    <span class="od-chip on">Only @Name <button type="button" class="od-link" title="Show every environment" @onclick="() => NameChanged.InvokeAsync(null)">✕</button></span>
+}
+
+@code {
+    [Parameter] public string? Name { get; set; }
+
+    [Parameter] public EventCallback<string?> NameChanged { get; set; }
+}

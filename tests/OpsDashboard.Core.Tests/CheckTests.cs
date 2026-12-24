@@ -96,7 +96,7 @@ public sealed class CheckTests : IDisposable
         var findings = new FindingService(new FindingStore(_db), time);
         var settings = new SettingsService(new SettingsStore(_db));
         var task = new ScriptedTask();
-        var scheduler = new MonitorScheduler([task], findings, new CheckRunStore(_db), settings, Engine, time, NullLogger<MonitorScheduler>.Instance);
+        var scheduler = new MonitorScheduler([task], findings, new CheckRunStore(_db), new BlindSpotHistory(new DocumentStore(_db)), settings, Engine, time, NullLogger<MonitorScheduler>.Instance);
 
         task.Next = () => new MonitorResult([new FindingReport("k", Severity.Warning, "t", "d")], []);
         var ok = await scheduler.RunAsync(task, CancellationToken.None);
@@ -110,6 +110,10 @@ public sealed class CheckTests : IDisposable
         Assert.Single(findings.Open());
 
         task.Next = () => MonitorResult.Empty;
+        await scheduler.RunAsync(task, CancellationToken.None);
+        Assert.Single(findings.Open()); // not reported once: still within the grace period
+
+        time.Advance(TimeSpan.FromMinutes(30));
         await scheduler.RunAsync(task, CancellationToken.None);
         Assert.Empty(findings.Open());
         Assert.Equal(FindingStatus.Cleared, findings.All().Single().Status);

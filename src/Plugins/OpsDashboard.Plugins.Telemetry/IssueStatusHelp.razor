@@ -1,0 +1,11 @@
+@* How an issue's status is decided. *@
+<dl class="od-facts">
+    <dt>New</dt><dd>First seen in the last 24 hours. The background check raises it once it has happened @IssueRules.NewIssueMinimum or more times
+        (an error once @IssueRules.ManyUsers or more users hit it).</dd>
+    <dt>Regressed</dt><dd>You resolved it, and it has happened since in a version it wasn't seen in before (or any version, when versions
+        aren't reported). Always raised as an error.</dd>
+    <dt>Awaiting fix</dt><dd>Resolved, but still happening on a version it was already seen in: the fix probably isn't deployed there yet.</dd>
+    <dt>Trending</dt><dd>At least 10 in the last 24 hours and at least double the day before.</dd>
+    <dt>Ignored</dt><dd>Known and harmless: never shown under Needs attention and never raised.</dd>
+</dl>
+<p>Issues that only come from services hidden in the service catalogue (known noise) are left out unless you include them.</p>

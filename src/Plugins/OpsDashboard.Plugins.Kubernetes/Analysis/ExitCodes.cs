@@ -5,10 +5,14 @@ namespace OpsDashboard.Plugins.Kubernetes.Analysis;
 /// <summary>What a container's exit code (and Kubernetes' reason) usually means, in plain English.</summary>
 public static class ExitCodes
 {
+    /// <summary>The source (a cloud's monitoring) doesn't record exit codes. No real code has this value.</summary>
+    public const int NotRecorded = int.MinValue;
+
     public static string Meaning(int code, string? reason) => (code, reason) switch
     {
         (_, "OOMKilled") => "killed for using more memory than its limit (OOMKilled)",
         (_, "ContainerCannotRun") => "the container couldn't start (bad command or entrypoint)",
+        (NotRecorded, _) => $"the application stopped, with the reason \"{reason}\"",
         (0, _) => "exited normally",
         (1, _) => "the application stopped with an error",
         (2, _) => "invalid arguments or shell misuse",
@@ -23,5 +27,7 @@ public static class ExitCodes
     };
 
     public static string Describe(V1ContainerStateTerminated terminated) =>
-        $"exit code {terminated.ExitCode}: {Meaning(terminated.ExitCode, terminated.Reason)}";
+        terminated.ExitCode == NotRecorded
+            ? $"{Meaning(terminated.ExitCode, terminated.Reason)} (the exit code isn't recorded)"
+            : $"exit code {terminated.ExitCode}: {Meaning(terminated.ExitCode, terminated.Reason)}";
 }

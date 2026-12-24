@@ -106,7 +106,7 @@ public static class AzureRules
         "azure.aks-local-accounts",
         "Cluster doesn't use Entra sign-in",
         $"{cluster} uses Kubernetes local accounts, whose credentials are long-lived keys. This app only uses your own Entra identity and won't fetch keys.",
-        ["Enable Entra ID integration on the cluster (recommended), or watch it through a kubeconfig context you already have."],
+        ["Enable Entra ID integration on the cluster (recommended), or watch it through a kubeconfig context you already have.", "Or turn on Container Insights for it: the app then reads the cluster from there, a few minutes behind."],
         $"az aks show -n {cluster} -g <resource-group> --query aadProfile");
 
     public static Explanation AksStopped(string cluster) => new(

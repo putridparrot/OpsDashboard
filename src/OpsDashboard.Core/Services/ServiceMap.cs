@@ -79,6 +79,25 @@ public sealed record ServiceMap(IReadOnlyList<ServiceNode> Nodes, IReadOnlyList<
     public IReadOnlyList<string> Commands { get; init; } = [];
 
     public static ServiceMap Empty(TimeSpan window) => new([], [], window);
+
+    /// <summary>
+    /// The map without services marked hidden in the catalogue (known noise, e.g. a developer's machine), and without
+    /// the calls to and from them. Dependencies (databases, queues…) are never hidden.
+    /// </summary>
+    public ServiceMap WithoutHidden(IReadOnlySet<string> hiddenNames)
+    {
+        if (hiddenNames.Count == 0)
+            return this;
+        var hidden = Nodes.Where(n => n.Kind == ServiceKind.Service && hiddenNames.Contains(n.Name))
+            .Select(n => n.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (hidden.Count == 0)
+            return this;
+        return this with
+        {
+            Nodes = Nodes.Where(n => !hidden.Contains(n.Id)).ToList(),
+            Edges = Edges.Where(e => !hidden.Contains(e.From) && !hidden.Contains(e.To)).ToList(),
+        };
+    }
 }
 
 public sealed record OperationStats(string Name, TrafficStats Stats)

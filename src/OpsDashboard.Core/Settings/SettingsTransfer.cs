@@ -49,6 +49,9 @@ public static class SettingsTransfer
                 errors.Add($"Environment \"{env.Name}\" has a scope with a missing provider, kind or id ({scope.Label}).");
         }
 
+        if (settings.Services.Any(s => string.IsNullOrWhiteSpace(s.Name)))
+            errors.Add("A service in the catalogue has no name.");
+
         return errors.Count == 0 ? new ImportResult(settings, []) : new ImportResult(null, errors);
     }
 }

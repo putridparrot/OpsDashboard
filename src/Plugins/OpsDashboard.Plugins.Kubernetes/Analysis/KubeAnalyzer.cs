@@ -71,7 +71,7 @@ public static class KubeAnalyzer
                     yield return Problem("k8s.crash-loop", $"/{c.Name}", Severity.Error,
                         $"{name} is crash looping",
                         $"Container {c.Name} keeps stopping and being restarted ({c.RestartCount} restarts). Last stop: {(last is null ? "no details yet" : ExitCodes.Describe(last))}.",
-                        new Explanation("k8s.crash-loop", "Crash loop", CrashCause(last, MemoryLimit(pod, c.Name)),
+                        new Explanation("k8s.crash-loop", "Crash loop", CrashCause(last, MemoryLimit(s, pod, c.Name)),
                             ["Read the previous run's logs: the last lines usually say why it stopped.", "Check recent changes to its config, secrets or image."],
                             s.Kubectl($"-n {ns} logs {name} -c {c.Name} --previous --tail=50")));
                     break;
@@ -108,7 +108,7 @@ public static class KubeAnalyzer
             {
                 yield return Problem("k8s.oom-killed", $"/{c.Name}", Severity.Warning,
                     $"{name} was OOMKilled",
-                    $"Container {c.Name} was killed {TimeText.Ago(killedAt, now)} for exceeding its memory limit ({MemoryLimit(pod, c.Name) ?? "none set"}). Restarts so far: {c.RestartCount}.",
+                    $"Container {c.Name} was killed {TimeText.Ago(killedAt, now)} for exceeding its memory limit ({MemoryLimit(s, pod, c.Name) ?? "none set"}). Restarts so far: {c.RestartCount}.",
                     new Explanation("k8s.oom-killed", "Out of memory",
                         "It used more memory than its limit, so the kernel killed it. Either the limit is too low for its normal load, or memory grows until it's killed (a leak).",
                         ["Compare its memory use with the limit over time.", "Raise the limit, or find what makes memory grow."],
@@ -183,7 +183,8 @@ public static class KubeAnalyzer
         _ => $"The scheduler couldn't place it: {message}",
     };
 
-    private static string? MemoryLimit(V1Pod pod, string container) =>
+    private static string? MemoryLimit(ClusterSnapshot s, V1Pod pod, string container) =>
+        s.Monitoring is { } m ? $"not recorded by {m.Name}" :
         pod.Spec?.Containers?.Concat(pod.Spec.InitContainers ?? []).FirstOrDefault(c => c.Name == container)
             ?.Resources?.Limits?.TryGetValue("memory", out var limit) == true ? limit.ToString() : null;
 
@@ -389,7 +390,7 @@ public static class KubeAnalyzer
 
     private static IEnumerable<KubeProblem> MixedImages(ClusterSnapshot s, Owners owners)
     {
-        var running = s.Pods.Where(p => p.Status?.Phase == "Running").GroupBy(owners.WorkloadOf)
+        var running = s.Pods.Where(p => p.Status?.Phase == "Running" && p.Spec?.Containers?.All(c => !string.IsNullOrEmpty(c.Image)) != false).GroupBy(owners.WorkloadOf)
             .Where(g => g.Key.Kind is "Deployment" or "StatefulSet" or "DaemonSet");
 
         foreach (var group in running)
@@ -414,6 +415,8 @@ public static class KubeAnalyzer
 
     private static bool IsRollingOut(ClusterSnapshot s, WorkloadRef w) => w.Kind switch
     {
+        // Monitoring doesn't say which revision these are moving to, so mixed images prove nothing.
+        "StatefulSet" or "DaemonSet" when s.Monitoring is not null => true,
         "Deployment" => s.Deployments.FirstOrDefault(d => d.Metadata.NamespaceProperty == w.Namespace && d.Metadata.Name == w.Name) is not { } d
                         || d.Status?.ObservedGeneration < d.Metadata.Generation
                         || (d.Status?.UpdatedReplicas ?? 0) < (d.Spec?.Replicas ?? 1)

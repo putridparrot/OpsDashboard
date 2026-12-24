@@ -1,0 +1,353 @@
+@page "/releases/{Id:guid}"
+@implements IDisposable
+@inject ReleaseService Releases
+@inject ServiceCatalogService Catalog
+@inject SettingsService Settings
+@inject ErrorInsightService Insights
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="@(_release?.Title ?? "Release")" Description="@Subtitle">
+    <WhatItShows>
+        <p>One service moving to one version in one environment: whether it made things worse, and what went into it.</p>
+        <p>The <strong>old</strong> version's requests in the hour before are compared with the <strong>new</strong> version's in the hour after (or up to
+            now). Exceptions are grouped by type and place; <em>new</em> means none of that kind in the 7 days before. Outgoing calls are grouped by
+            target, with the result codes of the failed ones (an HTTP status, or a SQL error number).</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p><strong>When</strong> is the first request recorded from the new version; a rollback is timed when the app noticed the older version was
+            back. The verdict is final an hour after the release; <em>Compare again</em> repeats it. The limits are in the Releases page's help.</p>
+        <p><strong>Likely cause</strong> and <strong>Why?</strong> are rules reading each exception and failing call, and what the new failures have in common:
+            all 401s to one host means the credentials for it changed, for example. A lead to follow, not a certainty.</p>
+        <p><strong>What's in it</strong> comes from the service's repository in the service catalogue (Azure Repos). The version is matched to a commit
+            through the build whose number it is, or a commit SHA inside the version (<code>1.4.3+a1b2c3d</code>), and the commits since the previous version's
+            are listed. Pull requests come from Azure Repos merge commits ("Merged PR 123: …"), so squash merges without that message don't show;
+            work items are the ones linked to them. You need read access to the repository, builds and work items, with the Azure sign-in you
+            already use: no personal access token. It's read once and kept.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in (_release?.Commands ?? []).Concat(_release?.Changes?.Commands ?? []))
+        {
+            <CommandBlock Command="@command" />
+        }
+    </SeeItYourself>
+</PageHeader>
+
+@if (_release is not { } release)
+{
+    <p class="od-muted">This release isn't stored any more (they're kept for 90 days). <a href="releases">All releases</a></p>
+    return;
+}
+
+<div class="od-toolbar">
+    <a href="releases">All releases</a>
+    <FluentButton Appearance="Appearance.Outline" Loading="_comparing" Disabled="Environment is null" OnClick="CompareAsync"
+                  IconStart="@(new Icons.Regular.Size16.ArrowClockwise())">Compare again</FluentButton>
+    @if (release.LastChecked is { } at)
+    {
+        <span class="od-muted od-small">Compared @TimeText.Ago(at, Time.GetUtcNow())</span>
+    }
+</div>
+
+<p><ReleaseStatusTag Release="release" /> @Verdict(release)</p>
+@if (release.Problem is { } problem)
+{
+    <p class="od-warn">The last comparison couldn't be made@(release.Metrics is null ? "" : ", so what's below is from an earlier one").</p>
+    <WhyPanel Explanation="problem" Open="true" />
+}
+@if (_summary is not null)
+{
+    <LikelyCause Diagnosis="_summary" />
+}
+<BlindSpotList Items="release.BlindSpots" />
+
+@if (release.Metrics is { } m)
+{
+    <section>
+        <h2>Before and after</h2>
+        <table class="od-table">
+            <thead><tr><th></th><th class="od-number">Before (@(release.PreviousVersion ?? "–"))</th><th class="od-number">After (@release.Version)</th></tr></thead>
+            <tbody>
+                @Row("Requests", m.Before.Requests.ToString("N0"), m.After.Requests.ToString("N0"))
+                @Row("Requests a minute", ReleaseAnalyzer.Number(m.Before.PerMinute), ReleaseAnalyzer.Number(m.After.PerMinute))
+                @Row("Failed", ReleaseAnalyzer.Pct(m.Before.FailurePct), ReleaseAnalyzer.Pct(m.After.FailurePct))
+                @Row("P95 response time", ReleaseAnalyzer.Ms(m.Before.P95Ms), ReleaseAnalyzer.Ms(m.After.P95Ms))
+                @Row("Exceptions per 1,000 requests", ReleaseAnalyzer.Number(m.Before.ExceptionsPer1k), ReleaseAnalyzer.Number(m.After.ExceptionsPer1k))
+            </tbody>
+        </table>
+        <p class="od-small od-muted">The hour before against the @m.After.Minutes.ToString("0") minutes after.</p>
+    </section>
+
+    @if (release.Regressions.Count > 0)
+    {
+        <section>
+            <h2>What got worse</h2>
+            <ul class="od-list">
+                @foreach (var r in release.Regressions)
+                {
+                    <li><SeverityBadge Severity="r.Severity" /><div>@r.Title @if (r.Detail is { Length: > 0 }) { <div class="od-small od-muted od-prewrap">@r.Detail</div> }</div></li>
+                }
+            </ul>
+        </section>
+    }
+
+    @if (m.Exceptions.Count > 0)
+    {
+        <section>
+            <h2>Exceptions</h2>
+            <table class="od-table">
+                <thead><tr><th>Exception</th><th class="od-number">Before</th><th class="od-number">After</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var e in m.Exceptions.Take(MaxRows))
+                    {
+                        <tr>
+                            <td>
+                                @if (e.IsNew)
+                                {
+                                    <span class="od-tag od-release-degraded" style="margin-right: 6px;">new</span>
+                                }
+                                <a href="issues?env=@Uri.EscapeDataString(release.EnvironmentName)&problem=@Uri.EscapeDataString(e.ProblemId)">@e.ProblemId</a>
+                                <div class="od-small od-muted od-prewrap">@e.Message</div>
+                                @if (e.After > 0)
+                                {
+                                    <WhyPanel Explanation="ReleaseErrorRules.Explain(e, Insights)" />
+                                }
+                            </td>
+                            <td class="od-number">@e.BeforeWindow.ToString("N0")</td>
+                            <td class="od-number">@e.After.ToString("N0")</td>
+                            <td>
+                                @if (e.SampleOperationId is { Length: > 0 } op)
+                                {
+                                    <OperationId Id="@op" Environment="@release.EnvironmentName" />
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </section>
+    }
+
+    var failing = m.Dependencies.Where(d => d.AfterFailed > 0 || d.BeforeFailed > 0).ToList();
+    @if (failing.Count > 0)
+    {
+        <section>
+            <h2>Outgoing calls with failures</h2>
+            <table class="od-table">
+                <thead><tr><th>Target</th><th class="od-number">Failed before</th><th class="od-number">Failed after</th><th class="od-number">Calls after</th><th>Failing with</th></tr></thead>
+                <tbody>
+                    @foreach (var d in failing.Take(MaxRows))
+                    {
+                        <tr class="@(d.Regressed ? "od-row-bad" : "")">
+                            <td>
+                                @d.Target <div class="od-small od-muted">@d.Type</div>
+                                @if (d.AfterFailed > 0)
+                                {
+                                    <WhyPanel Explanation="ReleaseErrorRules.Explain(d, Insights)" />
+                                }
+                            </td>
+                            <td class="od-number">@ReleaseAnalyzer.Pct(d.BeforePct)</td>
+                            <td class="od-number">@ReleaseAnalyzer.Pct(d.AfterPct)</td>
+                            <td class="od-number">@d.AfterTotal.ToString("N0")</td>
+                            <td><code>@string.Join(", ", d.FailedCodes)</code></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </section>
+    }
+}
+
+<section>
+    <h2>What's in this release</h2>
+    @if (_needsRepository is not null)
+    {
+        <p class="od-muted">@_needsRepository</p>
+        <ServiceOwnerCard ServiceName="@release.Service" />
+    }
+    @if (_changesProblem is not null)
+    {
+        <WhyPanel Explanation="_changesProblem" Open="true" />
+    }
+    @if (release.Changes is { } c)
+    {
+        <div class="od-toolbar">
+            @if (c.BuildUrl is { Length: > 0 } build)
+            {
+                <ExternalLink Url="@build">Build @c.BuildNumber</ExternalLink>
+            }
+            @if (c.CompareUrl is { } compare)
+            {
+                <ExternalLink Url="@compare">Compare the code</ExternalLink>
+            }
+            <FluentButton Appearance="Appearance.Lightweight" Loading="_loadingChanges" OnClick="() => LoadChangesAsync(true)">Read again</FluentButton>
+        </div>
+        @if (c.Removed)
+        {
+            <p class="od-warn">This version is older than the one it replaced: these commits were taken out, not added.</p>
+        }
+        @foreach (var note in c.Notes)
+        {
+            <p class="od-muted">@note.Text</p>
+            <WhyPanel Explanation="note.Why" />
+        }
+        @if (c.Commits.Count > 0)
+        {
+            <div class="od-columns">
+                <div>
+                    <h3>Pull requests (@c.PullRequests.Count)</h3>
+                    @if (c.PullRequests.Count == 0)
+                    {
+                        <p class="od-muted od-small">No merged pull requests among these commits.</p>
+                    }
+                    <ul class="od-list">
+                        @foreach (var pr in c.PullRequests)
+                        {
+                            <li><ExternalLink Url="@pr.Url">!@pr.Id</ExternalLink> <span>@pr.Title</span></li>
+                        }
+                    </ul>
+                </div>
+                <div>
+                    <h3>Work items (@c.WorkItems.Count)</h3>
+                    @if (c.WorkItems.Count == 0)
+                    {
+                        <p class="od-muted od-small">None linked to those pull requests.</p>
+                    }
+                    <ul class="od-list">
+                        @foreach (var item in c.WorkItems)
+                        {
+                            <li><ExternalLink Url="@item.Url">#@item.Id</ExternalLink> <span>@item.Title</span> <span class="od-tag">@item.Type</span> <span class="od-small od-muted">@item.State</span></li>
+                        }
+                    </ul>
+                </div>
+            </div>
+            <h3>Commits (@c.Commits.Count)</h3>
+            <ul class="od-list">
+                @foreach (var commit in c.Commits)
+                {
+                    <li><ExternalLink Url="@commit.Url"><code>@commit.Id[..Math.Min(8, commit.Id.Length)]</code></ExternalLink> <span>@commit.Message</span>
+                        <span class="od-small od-muted">@commit.Author @commit.At?.ToLocalTime().ToString("dd MMM HH:mm")</span></li>
+                }
+            </ul>
+        }
+    }
+    else if (_loadingChanges)
+    {
+        <FluentProgressRing Width="20px" />
+    }
+    else if (_changesProblem is not null)
+    {
+        <FluentButton Appearance="Appearance.Outline" OnClick="() => LoadChangesAsync(true)">Try again</FluentButton>
+    }
+</section>
+
+<section>
+    <h2>Around it</h2>
+    <WhatChanged At="release.DetectedAt" EnvironmentName="@release.EnvironmentName" />
+    <p><a href="timeline?to=@Uri.EscapeDataString(release.DetectedAt.AddHours(2).ToString("O"))&hours=4">Timeline, 2 hours either side</a> ·
+        <a href="services?select=@Uri.EscapeDataString(release.Service)">On the services map</a></p>
+</section>
+
+@code {
+    private const int MaxRows = 25;
+
+    [Parameter] public Guid Id { get; set; }
+
+    private readonly CancellationTokenSource _leaving = new();
+    private Release? _release;
+    private ErrorDiagnosis? _summary;
+    private Explanation? _changesProblem;
+    private string? _needsRepository;
+    private bool _comparing;
+    private bool _loadingChanges;
+
+    private EnvironmentDefinition? Environment => Settings.Current.Environments.FirstOrDefault(e => e.Id == _release?.EnvironmentId);
+
+    private string? Subtitle => _release is not { } r ? null
+        : $"{r.EnvironmentName} · {(r.IsRollback ? "rolled back" : "deployed")} {r.DetectedAt.ToLocalTime():ddd dd MMM HH:mm}{(r.PreviousVersion is { } p ? $" · replacing {p}" : "")}";
+
+    protected override void OnInitialized() => Catalog.Changed += OnCatalogChanged;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_release?.Id == Id)
+            return;
+        Show(Releases.Get(Id));
+        (_changesProblem, _needsRepository) = (null, null);
+        if (_release is not null)
+            await LoadChangesAsync(false);
+    }
+
+    private void Show(Release? release)
+    {
+        _release = release;
+        _summary = release is { Status: ReleaseStatus.Degraded, Metrics: { } m } ? ReleaseErrorRules.Summarise(m, release.EnvironmentName, Insights.Knowledge) : null;
+    }
+
+    private string Verdict(Release r) => r.Status switch
+    {
+        ReleaseStatus.Degraded => "This release made things worse.",
+        ReleaseStatus.Healthy => "Nothing got worse in the hour after it.",
+        ReleaseStatus.NoTraffic => "Too few requests reached the new version to compare.",
+        _ => r.Metrics is null ? "Not compared yet." : "Nothing worse so far. The verdict is final an hour after the release.",
+    };
+
+    private async Task CompareAsync()
+    {
+        if (_release is not { } release || Environment is not { } environment)
+            return;
+        _comparing = true;
+        try
+        {
+            Show(await Releases.EvaluateAsync(release, environment, _leaving.Token));
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _comparing = false;
+        }
+    }
+
+    private async Task LoadChangesAsync(bool refresh)
+    {
+        if (_release is not { } release || _loadingChanges)
+            return;
+        _loadingChanges = true;
+        try
+        {
+            var result = await Releases.LoadChangesAsync(release, refresh, _leaving.Token);
+            if (_release?.Id == release.Id)
+            {
+                Show(result.Release);
+                (_changesProblem, _needsRepository) = (result.Problem, result.NeedsRepository);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _loadingChanges = false;
+        }
+    }
+
+    /// <summary>The repository may have just been added.</summary>
+    private void OnCatalogChanged() => InvokeAsync(async () =>
+    {
+        if (_needsRepository is not null)
+            await LoadChangesAsync(false);
+        StateHasChanged();
+    });
+
+    private static RenderFragment Row(string label, string before, string after) =>
+        @<tr><td>@label</td><td class="od-number">@before</td><td class="od-number"><strong>@after</strong></td></tr>;
+
+    public void Dispose()
+    {
+        Catalog.Changed -= OnCatalogChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

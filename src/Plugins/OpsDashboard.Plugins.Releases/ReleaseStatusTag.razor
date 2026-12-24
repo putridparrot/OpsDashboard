@@ -1,0 +1,13 @@
+<span class="od-tag od-release-@Release.Status.ToString().ToLowerInvariant()">@ReleaseText.Status(Release.Status)</span>
+@if (Release.IsRollback)
+{
+    <span class="od-tag">rollback</span>
+}
+@if (Release.Problem is not null)
+{
+    <span class="od-tag warn" title="@Release.Problem.Summary">not compared</span>
+}
+
+@code {
+    [Parameter, EditorRequired] public Release Release { get; set; } = default!;
+}

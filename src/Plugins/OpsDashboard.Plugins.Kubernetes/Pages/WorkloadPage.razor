@@ -7,6 +7,7 @@
 @inject SettingsService Settings
 @inject KubernetesService Kube
 @inject KubeClientFactory Clients
+@inject ClusterMonitoring Monitoring
 @inject EventArchive Archive
 @inject ExplanationEngine Explanations
 @inject TimeProvider Time
@@ -41,6 +42,13 @@
     }
     else
     {
+        @if (view.Cluster.Snapshot?.Monitoring is { } source)
+        {
+            <p class="od-muted od-small">
+                From @source.Name, recorded @TimeText.Ago(source.DataAt, Now). @source.Limits
+                <WhyPanel Explanation="source.ApiProblem" />
+            </p>
+        }
         @if (view.Row is { } row)
         {
             <dl class="od-facts">
@@ -237,6 +245,8 @@
     /// <summary>Each container's last lines; for a container that restarted, the previous run's too (that's where crashes are).</summary>
     private async Task<IReadOnlyList<(string, string)>> LastLogLinesAsync(KubernetesCluster cluster, V1Pod pod)
     {
+        if (_data.Value?.Cluster.Snapshot?.Monitoring is not null)
+            return await MonitoredLogLinesAsync(cluster, pod);
         var client = await Clients.GetAsync(cluster, _leaving.Token);
         var result = new List<(string, string)>();
         foreach (var status in pod.Status?.ContainerStatuses ?? [])
@@ -261,6 +271,23 @@
             }
         }
         return result;
+    }
+
+    /// <summary>Monitoring keeps lines from before a restart too, so there's one list per container.</summary>
+    private async Task<IReadOnlyList<(string, string)>> MonitoredLogLinesAsync(KubernetesCluster cluster, V1Pod pod)
+    {
+        try
+        {
+            var lines = await Monitoring.LastLogsAsync(cluster, pod.Metadata.NamespaceProperty, pod.Metadata.Name, 100, _leaving.Token);
+            return lines.Count == 0
+                ? [("Last 24 hours", $"(no lines in {cluster.MonitoringSource}: it may not collect container logs, or they haven't arrived yet)")]
+                : lines.GroupBy(l => l.Container).OrderBy(g => g.Key)
+                    .Select(g => (g.Key, string.Join('\n', g.TakeLast(60).Select(l => $"{l.At.ToLocalTime():HH:mm:ss} {l.Text}")))).ToList();
+        }
+        catch (Exception ex) when (!_leaving.IsCancellationRequested)
+        {
+            return [("Logs", $"Couldn't read logs: {Monitoring.Explain(ex, "Reading logs", cluster).Summary}")];
+        }
     }
 
     private IEnumerable<PodEvent> PodEvents(WorkloadView view, V1Pod pod) =>

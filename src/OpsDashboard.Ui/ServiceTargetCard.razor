@@ -1,0 +1,208 @@
+@* A service's targets (availability, latency) and how its error budget is doing in each selected environment.
+   The targets are the app's own data, kept in the service catalogue with the settings. *@
+@using OpsDashboard.Core.Catalog
+@using OpsDashboard.Core.Telemetry
+@using OpsDashboard.Core.Explanations
+@implements IDisposable
+@inject ServiceCatalogService Catalog
+@inject TelemetryService Telemetry
+@inject SettingsService Settings
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<section class="od-owner" aria-label="Targets">
+    <h3>Targets</h3>
+    @if (_editing is { } t)
+    {
+        <div class="od-form">
+            <label>Availability: share of requests that succeed (%)
+                <input type="number" class="od-select" min="0" max="99.999" step="0.01" @bind="t.AvailabilityPercent" placeholder="e.g. 99.5" />
+            </label>
+            <label>Latency: requests slower than this count against the target (ms)
+                <input type="number" class="od-select" min="1" step="1" @bind="t.LatencyMs" placeholder="e.g. 500" />
+            </label>
+            <label>…and this share of requests should be faster (%)
+                <input type="number" class="od-select" min="1" max="99.9" step="0.1" @bind="t.LatencyPercent" />
+            </label>
+            <label>Measured over (days)
+                <input type="number" class="od-select" min="1" max="90" step="1" @bind="t.WindowDays" />
+            </label>
+            <div class="od-actions">
+                <FluentButton Appearance="Appearance.Accent" OnClick="Save">Save</FluentButton>
+                <FluentButton OnClick="() => _editing = null">Cancel</FluentButton>
+                @if (_entry?.Target is { IsSet: true })
+                {
+                    <FluentButton OnClick="Remove">Remove targets</FluentButton>
+                }
+            </div>
+            <p class="od-muted od-small">Leave a box empty for no target of that kind. The same targets apply in every environment.</p>
+        </div>
+    }
+    else if (_entry?.Target is { IsSet: true } target)
+    {
+        <p class="od-small">
+            @if (target.AvailabilityPercent is > 0 and < 100 and var a)
+            {
+                <span>@a.ToString("0.###")% of requests succeed</span>
+            }
+            @if (target.AvailabilityPercent is > 0 and < 100 && target.LatencyMs is > 0)
+            {
+                <span> · </span>
+            }
+            @if (target.LatencyMs is > 0 and var ms)
+            {
+                <span>@target.LatencyPercent.ToString("0.#")% faster than @ms.ToString("0") ms</span>
+            }
+            <span class="od-muted"> over @target.WindowDays days</span>
+        </p>
+        @if (_loading)
+        {
+            <FluentProgressRing Width="20px" />
+        }
+        else if (_problem is { } problem)
+        {
+            <WhyPanel Explanation="problem" />
+        }
+        else if (_statuses.Count > 0)
+        {
+            <table class="od-table">
+                <thead><tr><th>Environment</th><th>Target</th><th>State</th><th class="od-number">Achieved</th><th class="od-number">Budget left</th><th class="od-number">Burn 1 h / 6 h</th></tr></thead>
+                <tbody>
+                    @foreach (var s in _statuses)
+                    {
+                        <tr>
+                            <td class="od-small">@s.Environment</td>
+                            <td class="od-small">@s.Label</td>
+                            <td class="@StateClass(s.State)">@StateText(s)</td>
+                            <td class="od-number">@(s.State == SloState.NoData ? "–" : $"{s.AchievedPercent:0.###}%")</td>
+                            <td class="od-number">@(s.State == SloState.NoData ? "–" : $"{Math.Max(s.BudgetLeftPercent, 0):0.#}%")</td>
+                            <td class="od-number">@s.Burn1h.ToString("0.#")× / @s.Burn6h.ToString("0.#")×</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            <BlindSpotList Items="_blindSpots" />
+        }
+        <FluentButton Appearance="Appearance.Lightweight" OnClick="Edit">Edit targets</FluentButton>
+    }
+    else
+    {
+        <p class="od-muted od-small">No targets set. Give @ServiceName an availability or latency target and it's checked every 5 minutes: a finding
+            is raised when its error budget is being spent fast enough to miss the target, rather than on every blip.</p>
+        <FluentButton Appearance="Appearance.Lightweight" OnClick="Edit">Set targets</FluentButton>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string ServiceName { get; set; } = "";
+
+    private ServiceInfo? _entry;
+    private ServiceTarget? _editing;
+    private IReadOnlyList<SloStatus> _statuses = [];
+    private IReadOnlyList<BlindSpot> _blindSpots = [];
+    private Explanation? _problem;
+    private bool _loading;
+    private readonly CancellationTokenSource _leaving = new();
+
+    protected override void OnInitialized() => Catalog.Changed += OnChanged;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _entry = Catalog.Find(ServiceName);
+        _editing = null;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _statuses = [];
+        _blindSpots = [];
+        _problem = null;
+        if (_entry is not { Target.IsSet: true, Hidden: false } entry || !Telemetry.HasProviders)
+            return;
+        _loading = true;
+        try
+        {
+            var environments = Settings.SelectedEnvironments().Where(Telemetry.Covers).ToList();
+            var results = await Task.WhenAll(environments.Select(e => Telemetry.GetSloAsync(e, _leaving.Token)));
+            _statuses = results.SelectMany(r => r.Value).Where(s => s.Service.Equals(entry.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+            _blindSpots = results.SelectMany(r => r.BlindSpots).ToList();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _problem = Explanations.Explain(ex, "Checking service targets");
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void Edit()
+    {
+        var current = _entry?.Target;
+        _editing = new ServiceTarget
+        {
+            AvailabilityPercent = current?.AvailabilityPercent,
+            LatencyMs = current?.LatencyMs,
+            LatencyPercent = current?.LatencyPercent ?? 95,
+            WindowDays = current?.WindowDays ?? 30,
+        };
+    }
+
+    private async Task Save()
+    {
+        if (_editing is not { } t)
+            return;
+        var entry = ServiceCatalogService.Copy(_entry) ?? new ServiceInfo { Name = ServiceName };
+        t.WindowDays = Math.Clamp(t.WindowDays, 1, 90);
+        t.LatencyPercent = Math.Clamp(t.LatencyPercent, 1, 99.9);
+        entry.Target = t.IsSet ? t : null;
+        Catalog.Save(entry);
+        _editing = null;
+        _entry = Catalog.Find(ServiceName);
+        await LoadAsync();
+    }
+
+    private void Remove()
+    {
+        if (ServiceCatalogService.Copy(_entry) is not { } entry)
+            return;
+        entry.Target = null;
+        Catalog.Save(entry);
+        _editing = null;
+        _entry = Catalog.Find(ServiceName);
+        _statuses = [];
+    }
+
+    private static string StateClass(SloState state) => state switch
+    {
+        SloState.Exhausted or SloState.FastBurn => "od-bad",
+        SloState.SlowBurn => "od-warn",
+        SloState.Ok => "od-good",
+        _ => "od-muted",
+    };
+
+    private static string StateText(SloStatus s) => s.State switch
+    {
+        SloState.Exhausted => "missed",
+        SloState.FastBurn => $"burning fast (gone in {SloRules.Duration(s.ExhaustedIn)})",
+        SloState.SlowBurn => "burning steadily",
+        SloState.Ok => "on track",
+        _ => "too few requests",
+    };
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        if (_editing is null)
+            _entry = Catalog.Find(ServiceName);
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        Catalog.Changed -= OnChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

@@ -1,0 +1,362 @@
+@page "/investigate"
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject TelemetryService Telemetry
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<PageHeader Title="Investigate" Description="From a ticket to what went wrong: find the request someone reported, see every call it made, where it failed, how widespread it is and what changed before.">
+    <WhatItShows>
+        <p>Give it what was reported: an operation id, a user or session id, an email, part of a URL or some error text, and roughly when.
+            It lists the operations that mention it, failures first. Pick one to see:</p>
+        <ul>
+            <li>every request, dependency call, exception and log line in the operation, as a timeline;</li>
+            <li>the likely origin of the failure: the deepest failed call that isn't just passing on a failure from below it;</li>
+            <li>calls much slower than their usual (over 1.5× their 7-day P95);</li>
+            <li>how many other operations and users failed the same way around then, and whether the failure is new;</li>
+            <li>changes in the 6 hours before, and evidence from other plugins (e.g. the pod that served it was OOMKilled).</li>
+        </ul>
+        <p>Add notes, save it, or copy it as Markdown for the ticket.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Read-only queries against the telemetry resources (Application Insights on Azure) in the chosen environment, with your own sign-in.
+            Change history comes from the plugins that provide it; evidence from plugins that can add it (Kubernetes). Saved investigations
+            and notes stay on this machine.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in _report.Value?.Commands ?? [])
+        {
+            <CommandBlock Command="@command" />
+        }
+        @if (_report.Value is null)
+        {
+            <p class="od-muted">Open an operation to see the queries behind it.</p>
+        }
+    </SeeItYourself>
+</PageHeader>
+
+<form class="od-toolbar" @onsubmit="SearchAsync">
+    <select class="od-select" @bind="_state.EnvironmentId" aria-label="Environment">
+        @foreach (var e in Settings.Current.Environments)
+        {
+            <option value="@e.Id">@e.Name</option>
+        }
+    </select>
+    <FluentSearch @bind-Value="_state.Text" Placeholder="Operation id, user, email, URL or error text…" Style="min-width: 24rem;" />
+    <label class="od-small">around <input type="datetime-local" class="od-select" @bind="_state.AroundLocal" @bind:format="yyyy-MM-ddTHH:mm" /></label>
+    <select class="od-select" @bind="_state.WindowMinutes" aria-label="How far either side">
+        @foreach (var (minutes, label) in Windows)
+        {
+            <option value="@minutes">± @label</option>
+        }
+    </select>
+    <FluentButton Type="ButtonType.Submit" Appearance="Appearance.Accent" Disabled="@(string.IsNullOrWhiteSpace(_state.Text) || Environment is null)">Find</FluentButton>
+    @if (LooksLikeOperationId(_state.Text))
+    {
+        <FluentButton OnClick="() => OpenAsync(_state.Text!.Trim(), null)">Open this operation</FluentButton>
+    }
+</form>
+
+@if (Settings.Current.Environments.Count == 0)
+{
+    <p class="od-muted">Add an environment in Settings first.</p>
+}
+else if (Environment is { } env && !Telemetry.Covers(env))
+{
+    <p class="od-muted">None of @env.Name's scopes belong to a provider that reads application telemetry.</p>
+}
+
+@if (_matches.IsRefreshing || _matches.HasValue || _matches.Problem is not null)
+{
+    <section>
+        <h2>Operations mentioning “@_searched”</h2>
+        <RefreshBar Data="_matches" PageKey="investigate-search" OnRefresh="RunSearchAsync" />
+        <BlindSpotList Items="_matches.BlindSpots" />
+        @if (_matches.Value is { } matches)
+        {
+            @if (matches.Count == 0)
+            {
+                <p class="od-muted">Nothing in that window. Try a wider window, another environment, or less of the text (an id rather than a sentence).</p>
+            }
+            else
+            {
+                <table class="od-table">
+                    <thead><tr><th>When</th><th>Operation</th><th>User</th><th>Service</th><th class="od-number">Items</th><th class="od-number">Failures</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var m in matches)
+                        {
+                            <tr class="od-clickable @(m.Failures > 0 ? "od-row-bad" : "") @(m.OperationId == _state.OperationId ? "od-row-selected" : "")"
+                                @onclick="() => OpenAsync(m.OperationId, m.Start)">
+                                <td class="od-small">@m.Start.ToLocalTime().ToString("g")</td>
+                                <td><button type="button" class="od-link">@(m.Name.Length > 0 ? m.Name : m.OperationId)</button></td>
+                                <td class="od-small">@m.User</td>
+                                <td class="od-small">@m.Role</td>
+                                <td class="od-number">@m.Items</td>
+                                <td class="od-number @(m.Failures > 0 ? "od-bad" : "")">@m.Failures</td>
+                                <td><OperationId Id="@m.OperationId" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+    </section>
+}
+
+@if (_state.OperationId is { } opId)
+{
+    <section>
+        <h2>Operation <OperationId Id="@opId" Full="true" /></h2>
+        <RefreshBar Data="_report" PageKey="investigate" OnRefresh="RunInvestigationAsync" />
+        <BlindSpotList Items="_report.BlindSpots" />
+        @if (_report.Value is { } report)
+        {
+            <p class="od-summary @(report.RootCause is null ? "" : "bad")">@report.Summary</p>
+            @if (report.Calls.Count > 0)
+            {
+                <p class="od-muted od-small">@report.Start.ToLocalTime().ToString("G"), took @CallAnalyzer.FormatDuration(report.Duration), @report.Calls.Count calls in @report.Environment.</p>
+            }
+            <ClueList Clues="report.Clues" Calls="report.Calls" />
+
+            @if (report.Calls.Count > 0)
+            {
+                <h3>Calls</h3>
+                <CallWaterfall Calls="report.Calls" RootCause="report.RootCause" />
+            }
+
+            @if (report.Changes.Count > 0)
+            {
+                <h3>Changes in the 6 hours before</h3>
+                <ul class="od-plain">
+                    @foreach (var c in report.Changes.Take(20))
+                    {
+                        <li>
+                            <span class="od-muted od-small">@c.At.ToLocalTime().ToString("g")</span> @c.Title
+                            @if (c.Actor is { Length: > 0 } actor) { <span class="od-muted od-small">by @actor</span> }
+                            <span class="od-tag">@c.Source</span>
+                            @if (c.Url is { Length: > 0 } url) { <ExternalLink Url="@url">open</ExternalLink> }
+                        </li>
+                    }
+                </ul>
+            }
+
+            <h3>Notes</h3>
+            <FluentTextArea @bind-Value="_state.Notes" Rows="4" Placeholder="What you found, what you told the customer, the ticket…" Style="width: 100%;" />
+            <div class="od-actions">
+                <FluentButton Appearance="Appearance.Accent" OnClick="Save">@(_state.SavedId is null ? "Save" : "Save changes")</FluentButton>
+                <FluentButton OnClick="CopyMarkdownAsync" IconStart="@(_copied ? new Icons.Regular.Size16.Checkmark() : new Icons.Regular.Size16.Copy())">Copy as Markdown</FluentButton>
+                <a href="@($"transaction/{Uri.EscapeDataString(opId)}?env={Uri.EscapeDataString(report.Environment)}")">Calls only</a>
+            </div>
+            @if (_savedMessage is { } saved)
+            {
+                <p class="od-muted od-small">@saved</p>
+            }
+        }
+    </section>
+}
+
+<section>
+    <h2>Saved investigations</h2>
+    @if (_saved.Count == 0)
+    {
+        <p class="od-muted">None yet. Saved investigations and their notes stay on this machine.</p>
+    }
+    else
+    {
+        <table class="od-table">
+            <thead><tr><th>Saved</th><th>Investigation</th><th>Environment</th><th>Summary</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var s in _saved)
+                {
+                    <tr class="od-clickable" @onclick="() => OpenSavedAsync(s)">
+                        <td class="od-small">@TimeText.Ago(s.Created, Time.GetUtcNow())</td>
+                        <td><button type="button" class="od-link">@s.Title</button></td>
+                        <td class="od-small">@s.Environment</td>
+                        <td class="od-small od-muted">@Truncate(s.Summary, 140)</td>
+                        <td @onclick:stopPropagation="true"><FluentButton Appearance="Appearance.Stealth" OnClick="() => Delete(s)"
+                                          IconStart="@(new Icons.Regular.Size16.Delete())" Title="Delete" aria-label="Delete this saved investigation" /></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "env")] public string? EnvParameter { get; set; }
+
+    [SupplyParameterFromQuery(Name = "op")] public string? OpParameter { get; set; }
+
+    [SupplyParameterFromQuery(Name = "q")] public string? TextParameter { get; set; }
+
+    [SupplyParameterFromQuery(Name = "at")] public string? AtParameter { get; set; }
+
+    private static readonly (int Minutes, string Label)[] Windows = [(30, "30 min"), (60, "1 hour"), (180, "3 hours"), (720, "12 hours"), (1440, "1 day"), (4320, "3 days")];
+
+    private sealed class InvestigateState
+    {
+        public Guid EnvironmentId { get; set; }
+        public string? Text { get; set; }
+        public DateTime AroundLocal { get; set; } = DateTime.Now;
+        public int WindowMinutes { get; set; } = 60;
+        public string? OperationId { get; set; }
+        public DateTimeOffset? OperationAround { get; set; }
+        public string Notes { get; set; } = "";
+        public Guid? SavedId { get; set; }
+    }
+
+    private InvestigateState _state = default!;
+    private PageData<IReadOnlyList<OperationMatch>> _matches = new();
+    private PageData<InvestigationReport> _report = new();
+    private IReadOnlyList<SavedInvestigation> _saved = [];
+    private readonly CancellationTokenSource _leaving = new();
+    private string? _searched;
+    private string? _savedMessage;
+    private bool _copied;
+
+    private EnvironmentDefinition? Environment => Settings.Current.Environments.FirstOrDefault(e => e.Id == _state.EnvironmentId);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _state = Cache.State<InvestigateState>("investigate");
+        if (Environment is null)
+            _state.EnvironmentId = Settings.SelectedEnvironments().FirstOrDefault()?.Id ?? Guid.Empty;
+        _saved = Telemetry.SavedInvestigations();
+        _matches = Cache.Get<IReadOnlyList<OperationMatch>>("investigate-search");
+        _report = Cache.Get<InvestigationReport>("investigate-report");
+        _searched = _state.Text;
+
+        if (EnvParameter is { Length: > 0 } envName && Settings.Current.Environments.FirstOrDefault(e => e.Name.Equals(envName, StringComparison.OrdinalIgnoreCase)) is { } fromQuery)
+            _state.EnvironmentId = fromQuery.Id;
+        if (DateTimeOffset.TryParse(AtParameter, out var at))
+            _state.AroundLocal = at.LocalDateTime;
+        if (OpParameter is { Length: > 0 } op)
+            await OpenAsync(op, DateTimeOffset.TryParse(AtParameter, out var opAt) ? opAt : null);
+        else if (TextParameter is { Length: > 0 } text)
+        {
+            _state.Text = text;
+            await SearchAsync();
+        }
+    }
+
+    private static bool LooksLikeOperationId(string? text) =>
+        text?.Trim() is { Length: >= 16 and <= 64 } t && t.All(c => char.IsAsciiHexDigit(c) || c == '-');
+
+    private async Task SearchAsync()
+    {
+        _searched = _state.Text?.Trim();
+        await RunSearchAsync();
+    }
+
+    private Task RunSearchAsync()
+    {
+        if (Environment is not { } env || string.IsNullOrWhiteSpace(_searched))
+            return Task.CompletedTask;
+        var around = new DateTimeOffset(_state.AroundLocal);
+        var window = TimeSpan.FromMinutes(_state.WindowMinutes);
+        var search = new OperationSearch(_searched, around - window, around + window);
+        return _matches.RefreshAsync(
+            async ct =>
+            {
+                var result = await Telemetry.FindOperationsAsync(env, search, ct);
+                return new PageLoad<IReadOnlyList<OperationMatch>>(result.Value, result.BlindSpots);
+            },
+            ex => Explanations.Explain(ex, "Searching telemetry"),
+            Time,
+            _leaving.Token);
+    }
+
+    private async Task OpenAsync(string operationId, DateTimeOffset? around)
+    {
+        if (_state.OperationId != operationId)
+        {
+            _state.Notes = "";
+            _state.SavedId = null;
+            _savedMessage = null;
+        }
+        _state.OperationId = operationId;
+        _state.OperationAround = around;
+        await RunInvestigationAsync();
+    }
+
+    private Task RunInvestigationAsync()
+    {
+        if (Environment is not { } env || _state.OperationId is not { } op)
+            return Task.CompletedTask;
+        var around = _state.OperationAround;
+        return _report.RefreshAsync(
+            async ct =>
+            {
+                var report = await Telemetry.InvestigateAsync(env, op, around, ct);
+                return new PageLoad<InvestigationReport>(report, report.BlindSpots);
+            },
+            ex => Explanations.Explain(ex, "Investigating the operation"),
+            Time,
+            _leaving.Token);
+    }
+
+    private void Save()
+    {
+        if (_report.Value is not { } report)
+            return;
+        var saved = (_state.SavedId is { } id ? Telemetry.GetSaved(id) : null) ?? new SavedInvestigation { Created = Time.GetUtcNow() };
+        saved.Title = report.Calls.FirstOrDefault(c => c.ItemType == "request")?.Name ?? report.OperationId;
+        saved.Environment = report.Environment;
+        saved.SearchText = _searched;
+        saved.Around = report.Calls.Count > 0 ? report.Start : _state.OperationAround;
+        saved.OperationId = report.OperationId;
+        saved.Summary = report.Summary;
+        saved.Notes = _state.Notes;
+        Telemetry.Save(saved);
+        _state.SavedId = saved.Id;
+        _saved = Telemetry.SavedInvestigations();
+        _savedMessage = "Saved on this machine.";
+    }
+
+    private async Task OpenSavedAsync(SavedInvestigation saved)
+    {
+        if (Settings.Current.Environments.FirstOrDefault(e => e.Name.Equals(saved.Environment, StringComparison.OrdinalIgnoreCase)) is { } env)
+            _state.EnvironmentId = env.Id;
+        _searched = _state.Text = saved.SearchText;
+        if (saved.OperationId is { Length: > 0 } op)
+        {
+            await OpenAsync(op, saved.Around);
+            _state.Notes = saved.Notes;
+            _state.SavedId = saved.Id;
+        }
+    }
+
+    private void Delete(SavedInvestigation saved)
+    {
+        Telemetry.DeleteSaved(saved.Id);
+        if (_state.SavedId == saved.Id)
+            _state.SavedId = null;
+        _saved = Telemetry.SavedInvestigations();
+    }
+
+    private async Task CopyMarkdownAsync()
+    {
+        if (_report.Value is not { } report)
+            return;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", InvestigationMarkdown.Build(report, _searched, _state.Notes));
+            _copied = true;
+        }
+        catch (JSException)
+        {
+            _copied = false;
+        }
+    }
+
+    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "…";
+
+    public void Dispose()
+    {
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

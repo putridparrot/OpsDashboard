@@ -1,0 +1,17 @@
+@* Likely causes worked out from settings, counts or history rather than error text. *@
+@if (Items.Count > 0)
+{
+    <section class="od-likely" aria-label="@Title">
+        <div class="od-label">@Title</div>
+        @foreach (var item in Items)
+        {
+            <p><strong>@item.Code</strong>: @item.Meaning</p>
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public IReadOnlyList<KnownError> Items { get; set; } = [];
+
+    [Parameter] public string Title { get; set; } = "Likely causes";
+}

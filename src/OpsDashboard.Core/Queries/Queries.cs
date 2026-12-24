@@ -96,6 +96,22 @@ public static class QueryRules
         return count > limit ? query.AlertSeverity : null;
     }
 
+    /// <summary>
+    /// The environments a query is about, to know whose deployments to mark: the one it's set to, or those whose scopes hold
+    /// the resource it runs against; otherwise all of them.
+    /// </summary>
+    public static IReadOnlyList<EnvironmentDefinition> EnvironmentsOf(SavedQuery query, IReadOnlyList<EnvironmentDefinition> all)
+    {
+        if (query.TargetId is { Length: > 0 } target)
+        {
+            // Scope ids are parts of the resource's id: a subscription, or a subscription and a resource group.
+            var parts = target.Split('/', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var holding = all.Where(e => e.ScopesFor(query.Provider).Any(s => s.Id.Split('/', StringSplitOptions.RemoveEmptyEntries).All(parts.Contains))).ToList();
+            return holding.Count > 0 ? holding : all;
+        }
+        return query.EnvironmentId is { } id && all.Where(e => e.Id == id).ToList() is { Count: > 0 } one ? one : all;
+    }
+
     public static string Measure(QueryResult result) =>
         result.SingleValue is { } single && long.TryParse(single, out _) ? $"value {single}" : $"{result.Rows.Count} row(s)";
 }

@@ -1,0 +1,200 @@
+@page "/messaging"
+@inherits HealthPageBase<Gathered<MessageEntity>>
+@inject MessagingService Messaging
+
+<PageHeader Title="Message queues" Description="Queues and subscriptions: dead letters, backlogs that keep growing, and queues filling up." ShowEnvironments="true">
+    <WhatItShows>
+        <p>Every queue and topic subscription in your environments (Azure Service Bus), with its waiting, dead-lettered and scheduled
+            message counts, how full it is and when it was last used. Messages themselves are never read or peeked.</p>
+        <p>Flagged: dead letters above @Thresholds.DeadLetterThreshold.ToString("N0") (an error at 100, or 50 new since the last check);
+            a backlog of at least @Thresholds.BacklogThreshold.ToString("N0") that has grown @Thresholds.GrowingChecks checks in a row (or ten
+            times that, growing or not); a queue over 80% full; and an entity that isn't Active. The likely causes come from the entity's
+            settings (max delivery count, lock duration, sessions, expiry) and its history, never from messages.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Namespaces are found with Resource Graph, then their queues, topics and subscriptions are listed through Azure Resource Manager
+            (Reader is enough). The background "Message queues" check reads them every 15 minutes and keeps the last
+            @MessagingService.HistoryLength counts of each on this machine, which is how growth is spotted.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in Data.Value?.Commands ?? [])
+        {
+            <CommandBlock Command="@command" />
+        }
+    </SeeItYourself>
+</PageHeader>
+
+<div class="od-toolbar">
+    <FluentCheckbox @bind-Value="_showAll" Label="Show every queue, not just problems" />
+    <FluentSearch @bind-Value="TextValue" Immediate="true" Placeholder="Namespace, queue or subscription…" Style="min-width: 18rem;" />
+    <EnvironmentFilter Name="@OnlyEnvironment" NameChanged="v => OnlyEnvironment = v" />
+    <FluentButton Appearance="Appearance.Lightweight" OnClick="() => SettingsOpen = true">Settings</FluentButton>
+</div>
+
+<RefreshBar Data="Data" PageKey="messaging" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="Data.BlindSpots" />
+
+@if (Settings.SelectedEnvironments().Count == 0)
+{
+    <p class="od-muted">Pick an environment above.</p>
+}
+else if (Data.Value is { } view)
+{
+    var rows = view.Items
+        .Where(e => InEnvironment(e.EnvironmentName) && Matches(e.Namespace, e.Name, e.EnvironmentName))
+        .Select(e => (Entity: e, Problems: Messaging.Evaluate(e)))
+        .ToList();
+    var shown = rows.Where(r => _showAll || r.Problems.Count > 0)
+        .OrderByDescending(r => r.Problems.Count == 0 ? -1 : (int)r.Problems.Max(p => p.Severity))
+        .ThenByDescending(r => r.Entity.DeadLetter).ThenByDescending(r => r.Entity.Active).ToList();
+
+    <section class="od-tiles" aria-label="Summary">
+        <HealthTile Label="With problems" Count="rows.Count(r => r.Problems.Count > 0)" Severity="@(rows.Any(r => r.Problems.Any(p => p.Severity >= Severity.Error)) ? "error" : "warning")" />
+        <HealthTile Label="Dead-lettered messages" Count="rows.Sum(r => r.Entity.DeadLetter)" Severity="warning" />
+        <HealthTile Label="Messages waiting" Count="rows.Sum(r => r.Entity.Active)" Severity="info" />
+        <HealthTile Label="Queues and subscriptions" Count="rows.Count" Severity="info" />
+    </section>
+
+    @if (shown.Count == 0)
+    {
+        <p class="od-good">@(rows.Count == 0 ? "No queues or subscriptions found in these environments." : "No dead letters, growing backlogs or full queues.")</p>
+    }
+    else
+    {
+        <table class="od-table">
+            <thead><tr><th></th><th>Queue or subscription</th><th>Namespace</th><th class="od-number">Waiting</th><th class="od-number">Dead letters</th><th class="od-number">Scheduled</th><th class="od-number">Full</th><th>Status</th><th>Last used</th><th>Environment</th></tr></thead>
+            <tbody>
+                @foreach (var (entity, problems) in shown.Take(1000))
+                {
+                    var worst = problems.Count > 0 ? problems.Max(p => p.Severity) : (Severity?)null;
+                    <tr class="od-clickable @(worst >= Severity.Error ? "od-row-bad" : "")" @onclick="() => Open(entity)">
+                        <td>@if (worst is { } w) { <SeverityBadge Severity="w" /> }</td>
+                        <td><button type="button" class="od-link">@entity.Name</button> <span class="od-tag">@entity.Kind.ToLowerInvariant()</span></td>
+                        <td class="od-small">@entity.Namespace</td>
+                        <td class="od-number">@entity.Active.ToString("N0")</td>
+                        <td class="od-number @(entity.DeadLetter > 0 ? "od-bad" : "")">@entity.DeadLetter.ToString("N0")</td>
+                        <td class="od-number">@entity.Scheduled.ToString("N0")</td>
+                        <td class="od-number">@(entity.PercentFull is { } f ? $"{f:0}%" : "–")</td>
+                        <td class="od-small">@entity.Status</td>
+                        <td class="od-small od-muted">@(entity.LastAccessed is { } a ? MessagingRules.Ago(Time.GetUtcNow() - a) + " ago" : "–")</td>
+                        <td class="od-small">@entity.EnvironmentName</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+<Flyout @bind-Open="_detailOpen" Title="@(_detail?.Name ?? "")">
+    @if (_detail is { } entity)
+    {
+        var history = Messaging.History(entity);
+        var problems = Messaging.Evaluate(entity);
+        var now = Time.GetUtcNow();
+        @if (problems.Count == 0)
+        {
+            <p class="od-good">Nothing wrong by the current thresholds.</p>
+        }
+        @foreach (var problem in problems)
+        {
+            <section>
+                <p><SeverityBadge Severity="problem.Severity" /> <strong>@problem.Title</strong></p>
+                @if (problem.Detail is { } detail)
+                {
+                    <p>@detail</p>
+                }
+                <KnownErrorList Items="MessagingRules.Causes(entity, problem, history, now)" />
+            </section>
+        }
+        <dl class="od-facts">
+            <dt>Kind</dt><dd>@entity.Kind in @entity.Namespace <ProviderTag Provider="@entity.Provider" /></dd>
+            <dt>Waiting</dt><dd>@entity.Active.ToString("N0")</dd>
+            <dt>Dead letters</dt><dd>@entity.DeadLetter.ToString("N0")@(entity.TransferDeadLetter > 0 ? $" (+{entity.TransferDeadLetter:N0} couldn't be forwarded)" : "")</dd>
+            <dt>Scheduled</dt><dd>@entity.Scheduled.ToString("N0")</dd>
+            @if (entity.MaxSizeBytes > 0)
+            {
+                <dt>Size</dt><dd>@(entity.SizeBytes / 1024 / 1024) MB of @(entity.MaxSizeBytes / 1024 / 1024) MB</dd>
+            }
+            <dt>Status</dt><dd>@entity.Status</dd>
+            <dt>Last used</dt><dd>@(entity.LastAccessed?.ToLocalTime().ToString("g") ?? "unknown")</dd>
+            @if (entity.MaxDeliveryCount is { } max)
+            {
+                <dt>Max delivery count</dt><dd>@max</dd>
+            }
+            @if (entity.LockDuration is { } lockFor)
+            {
+                <dt>Lock duration</dt><dd>@MessagingRules.Span(lockFor)</dd>
+            }
+            @if (entity.DefaultTimeToLive is { } ttl && ttl < TimeSpan.FromDays(3650))
+            {
+                <dt>Time to live</dt><dd>@MessagingRules.Span(ttl)@(entity.DeadLetterOnExpiration ? ", then dead-lettered" : ", then dropped")</dd>
+            }
+            <dt>Sessions</dt><dd>@(entity.RequiresSession ? "required" : "no")</dd>
+            @if (entity.ForwardTo is { } to)
+            {
+                <dt>Forwards to</dt><dd>@to</dd>
+            }
+            <dt>Environment</dt><dd>@entity.EnvironmentName</dd>
+        </dl>
+        @if (history.Count > 1)
+        {
+            <section>
+                <h3>Recent checks</h3>
+                <table class="od-table">
+                    <thead><tr><th>When</th><th class="od-number">Waiting</th><th class="od-number">Dead letters</th></tr></thead>
+                    <tbody>
+                        @foreach (var sample in history.TakeLast(12).Reverse())
+                        {
+                            <tr><td class="od-small">@sample.At.ToLocalTime().ToString("ddd HH:mm")</td><td class="od-number">@sample.Active.ToString("N0")</td><td class="od-number">@sample.DeadLetter.ToString("N0")</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </section>
+        }
+        else
+        {
+            <p class="od-small od-muted">No history yet: the background check records the counts every 15 minutes.</p>
+        }
+        @if (entity.Command is { } command)
+        {
+            <h3>See it yourself</h3>
+            <CommandBlock Command="@command" />
+        }
+        <div class="od-actions">
+            @if (entity.Url is { } url)
+            {
+                <ExternalLink Url="@url">Open in the portal</ExternalLink>
+            }
+        </div>
+    }
+</Flyout>
+
+<Flyout @bind-Open="SettingsOpenValue" Title="Settings">
+    <HealthSettingsPanel />
+</Flyout>
+
+@code {
+    private bool _showAll;
+    private MessageEntity? _detail;
+    private bool _detailOpen;
+
+    private string? TextValue { get => Text; set => Text = value; }
+    private bool SettingsOpenValue { get => SettingsOpen; set => SettingsOpen = value; }
+    private MessagingThresholds Thresholds => Messaging.Thresholds;
+
+    protected override string PageKey => "messaging";
+
+    protected override string Operation => "Reading message queues";
+
+    protected override async Task<PageLoad<Gathered<MessageEntity>>> LoadAsync(IReadOnlyList<EnvironmentDefinition> environments, CancellationToken cancellationToken)
+    {
+        var result = await Messaging.GetAsync(environments, cancellationToken);
+        return new PageLoad<Gathered<MessageEntity>>(result, result.BlindSpots);
+    }
+
+    private void Open(MessageEntity entity)
+    {
+        _detail = entity;
+        _detailOpen = true;
+    }
+}

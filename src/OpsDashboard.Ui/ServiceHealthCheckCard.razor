@@ -1,0 +1,162 @@
+@* A service's health endpoints (per environment) and how each answered last, editable in place. The app calls them with
+   GET only, no credentials, cookies or redirects. The list is part of the service catalogue, saved with the settings. *@
+@using OpsDashboard.Core.Catalog
+@using OpsDashboard.Core.Health
+@implements IDisposable
+@inject ServiceCatalogService Catalog
+@inject HttpHealthCheckService Checks
+@inject SettingsService Settings
+
+<section class="od-owner" aria-label="Health checks">
+    <h3>Health checks</h3>
+    @if (_editing)
+    {
+        <div class="od-form">
+            <FluentTextArea @bind-Value="_text" Rows="4" Style="width: 100%;"
+                            Label="One per line: environment | URL" Placeholder="prod | https://orders.example.com/health" />
+            <p class="od-small od-muted">Called every 5 minutes with GET, no credentials, cookies or redirects. Use an endpoint that answers
+                without signing in. Environments: @string.Join(", ", Settings.Current.Environments.Select(e => e.Name))</p>
+            @foreach (var error in _errors)
+            {
+                <p class="od-bad od-small">@error</p>
+            }
+            <div class="od-actions">
+                <FluentButton Appearance="Appearance.Accent" OnClick="Save">Save</FluentButton>
+                <FluentButton OnClick="() => _editing = false">Cancel</FluentButton>
+            </div>
+        </div>
+    }
+    else if (_entry is { HealthChecks.Count: > 0 } service)
+    {
+        var results = Checks.ForService(service);
+        <table class="od-table">
+            <thead><tr><th>Environment</th><th>Endpoint</th><th>Last answer</th></tr></thead>
+            <tbody>
+                @foreach (var target in service.HealthChecks)
+                {
+                    var result = results.FirstOrDefault(r => r.EnvironmentName.Equals(target.EnvironmentName, StringComparison.OrdinalIgnoreCase)
+                        && r.Url.Equals(target.Url, StringComparison.OrdinalIgnoreCase));
+                    <tr>
+                        <td class="od-small">@target.EnvironmentName</td>
+                        <td class="od-small"><code>@target.Url</code></td>
+                        <td class="od-small">
+                            @if (result is null)
+                            {
+                                <span class="od-muted">not checked yet</span>
+                            }
+                            else
+                            {
+                                <span class="@StateClass(result.State)">@StateText(result)</span>
+                                <span class="od-muted"> · @result.CheckedAt.ToLocalTime().ToString("HH:mm")</span>
+                                @if (result.Detail is { } detail)
+                                {
+                                    <div class="od-muted">@detail</div>
+                                }
+                                @if (result.Streak > 1)
+                                {
+                                    <div class="od-muted">failing @result.Streak checks in a row, since @result.FailingSince?.ToLocalTime().ToString("ddd HH:mm")</div>
+                                }
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <div class="od-actions">
+            <FluentButton Appearance="Appearance.Lightweight" OnClick="CheckNowAsync" Disabled="_checking">@(_checking ? "Checking…" : "Check now")</FluentButton>
+            <FluentButton Appearance="Appearance.Lightweight" OnClick="Edit">Edit</FluentButton>
+        </div>
+    }
+    else
+    {
+        <p class="od-muted od-small">No health endpoints for @ServiceName. Add one per environment and the app calls it every 5 minutes,
+            raising a finding when it fails twice in a row: that catches a service that's down but sending no telemetry.</p>
+        <FluentButton Appearance="Appearance.Lightweight" OnClick="Edit">Add health checks</FluentButton>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string ServiceName { get; set; } = "";
+
+    private ServiceInfo? _entry;
+    private bool _editing;
+    private bool _checking;
+    private string? _text;
+    private List<string> _errors = [];
+
+    protected override void OnInitialized()
+    {
+        Catalog.Changed += OnChanged;
+        Checks.Changed += OnChanged;
+    }
+
+    protected override void OnParametersSet()
+    {
+        _entry = Catalog.Find(ServiceName);
+        _editing = false;
+    }
+
+    private void Edit()
+    {
+        _text = string.Join("\n", (_entry?.HealthChecks ?? []).Select(h => $"{h.EnvironmentName} | {h.Url}"));
+        _errors = [];
+        _editing = true;
+    }
+
+    private void Save()
+    {
+        var (targets, errors) = HealthCheckRules.ParseTargets(_text, Settings.Current.Environments.Select(e => e.Name).ToList());
+        _errors = errors;
+        if (errors.Count > 0)
+            return;
+        var entry = ServiceCatalogService.Copy(_entry) ?? new ServiceInfo { Name = ServiceName };
+        entry.HealthChecks = targets;
+        Catalog.Save(entry);
+        _entry = Catalog.Find(ServiceName);
+        _editing = false;
+    }
+
+    private async Task CheckNowAsync()
+    {
+        if (_entry is not { } service)
+            return;
+        _checking = true;
+        try
+        {
+            await Checks.CheckServiceAsync(service, CancellationToken.None);
+        }
+        finally
+        {
+            _checking = false;
+        }
+    }
+
+
+    private static string StateClass(HealthState state) => state switch
+    {
+        HealthState.Healthy => "od-good",
+        HealthState.Degraded => "",
+        _ => "od-bad",
+    };
+
+    private static string StateText(HealthCheckResult r) => r.State switch
+    {
+        HealthState.Healthy => $"healthy ({r.StatusCode}, {r.Milliseconds:0} ms)",
+        HealthState.Degraded => $"degraded{(r.StatusCode is { } c ? $" ({c})" : "")}",
+        HealthState.Unhealthy => $"unhealthy ({r.StatusCode})",
+        _ => "unreachable",
+    };
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        if (!_editing)
+            _entry = Catalog.Find(ServiceName);
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        Catalog.Changed -= OnChanged;
+        Checks.Changed -= OnChanged;
+    }
+}

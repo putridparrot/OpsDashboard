@@ -1,0 +1,470 @@
+@page "/search"
+@implements IDisposable
+@inject SearchService Search
+@inject SearchKeyPolicy Keys
+@inject SettingsService Settings
+@inject ExplanationEngine Explanations
+@inject PageCache Cache
+@inject TimeProvider Time
+
+<PageHeader Title="Search" Description="Search indexes and the indexers that fill them, and searches of your own with alerts." ShowEnvironments="true">
+    <WhatItShows>
+        <p><strong>Services</strong> lists the search services in your environments: how many documents each index holds and how big it is, and how
+            each indexer's last run went. Open an indexer to see the items that failed, its warnings and the likely cause.</p>
+        <p>An indexer is an <strong>error</strong> when it's broken or its last run failed for good, and a <strong>warning</strong> when the run
+            failed but will be retried, or some items couldn't be indexed. The <em>Search indexers</em> check raises the same every 30 minutes.</p>
+        <p><strong>Searches</strong> runs a search of an index and keeps the ones you save. Give one an alert to be told when too many or too few
+            documents match, or when the newest one is too old, which means data stopped arriving. Alerts run every 30 minutes.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Services are found with Resource Graph, then read from their own address with your sign-in. <strong>Reader</strong> on the service shows
+            indexes and indexers; searching documents needs <strong>Search Index Data Reader</strong>. The service must accept Entra sign-in
+            (Settings → Keys: <em>Role-based</em> or <em>Both</em>).</p>
+        <p>If it doesn't, you can let this app use the service's keys, under <em>If my sign-in is refused</em>. It's off by default. A query key can only
+            search documents. An <strong>admin key</strong> could change the service; this app only reads with it. The choice is kept on this
+            machine and never exported. Keys are read when needed, kept in memory only and never shown.</p>
+        <p>Saved searches are part of the settings export. The documents they find aren't kept.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        @foreach (var command in Data.Value?.Commands ?? [])
+        {
+            <CommandBlock Command="@command" />
+        }
+    </SeeItYourself>
+</PageHeader>
+
+<div class="od-tabs" role="tablist">
+    <button type="button" role="tab" aria-selected="@(_searches ? "false" : "true")" class="od-chip @(_searches ? "" : "on")" @onclick="() => _searches = false">Services</button>
+    <button type="button" role="tab" aria-selected="@(_searches ? "true" : "false")" class="od-chip @(_searches ? "on" : "")" @onclick="OpenSearches">Searches</button>
+</div>
+
+<div class="od-toolbar">
+    <label>If my sign-in is refused
+        <select class="od-select" value="@Keys.Use" @onchange="KeysChanged">
+            <option value="@SearchKeyUse.None">don't use keys</option>
+            <option value="@SearchKeyUse.QueryKeys">use the query key to search documents</option>
+            <option value="@SearchKeyUse.AdminKeys">use the admin key</option>
+        </select>
+    </label>
+    @if (Keys.Use == SearchKeyUse.AdminKeys)
+    {
+        <span class="od-warn od-small">Admin keys can change a service. This app only reads with them.</span>
+    }
+</div>
+
+<RefreshBar Data="Data" PageKey="search" OnRefresh="RefreshAsync" />
+<BlindSpotList Items="Data.BlindSpots" />
+
+@if (Settings.SelectedEnvironments().Count == 0)
+{
+    <p class="od-muted">Pick an environment above.</p>
+}
+else if (!_searches)
+{
+    @if (Data.Value is { } view)
+    {
+        <div class="od-toolbar">
+            <FluentSearch @bind-Value="_text" @bind-Value:after="StateHasChanged" Immediate="true" Placeholder="Service, index or indexer…" />
+            @if (_environment is not null)
+            {
+                <span class="od-chip on">Only @_environment <button type="button" class="od-link" title="Show every environment" @onclick="() => _environment = null">✕</button></span>
+            }
+        </div>
+        @if (view.Items.Count == 0)
+        {
+            <p class="od-muted">No search services in these environments.</p>
+        }
+        @foreach (var s in view.Items.Where(s => _environment is null || s.Service.EnvironmentName.Equals(_environment, StringComparison.OrdinalIgnoreCase)).OrderBy(s => s.Service.EnvironmentName).ThenBy(s => s.Service.Name))
+        {
+            var named = Has(s.Service.Name);
+            var indexes = s.Indexes.Where(i => named || Has(i.Name)).OrderBy(i => i.Name).ToList();
+            var indexers = s.Indexers.Where(i => named || Has(i.Name) || Has(i.TargetIndex)).OrderByDescending(i => SearchRules.Evaluate(i)?.Severity).ThenBy(i => i.Name).ToList();
+            if (!named && indexes.Count + indexers.Count == 0)
+                continue;
+            <section>
+                <h2>@s.Service.Name <span class="od-tag">@s.Service.EnvironmentName</span> <PortalLink Provider="@s.Service.Provider" ResourceId="@s.Service.Id" /></h2>
+                @if (s.Storage is { } storage)
+                {
+                    <p class="od-muted">@BlobRules.Size(storage.UsedBytes) stored@(storage.QuotaBytes is { } quota ? $" of {BlobRules.Size(quota)} ({100.0 * storage.UsedBytes / quota:0.#}%)" : "")</p>
+                }
+                <div class="od-columns">
+                    <div>
+                        <h3>Indexers</h3>
+                        @if (indexers.Count == 0)
+                        {
+                            <p class="od-muted">None listed.</p>
+                        }
+                        else
+                        {
+                            <table class="od-table">
+                                <thead><tr><th></th><th>Indexer</th><th>Last run</th><th class="od-number">Items</th><th class="od-number">Failed</th></tr></thead>
+                                <tbody>
+                                    @foreach (var i in indexers)
+                                    {
+                                        var problem = SearchRules.Evaluate(i);
+                                        <tr class="@(problem?.Severity >= Severity.Error ? "od-row-bad" : "")">
+                                            <td>@if (problem is { } p) { <SeverityBadge Severity="p.Severity" /> }</td>
+                                            <td><button type="button" class="od-link" @onclick="() => _open = (s.Service, i)">@i.Name</button><div class="od-small od-muted">→ @i.TargetIndex</div></td>
+                                            <td class="od-small">@(i.LastResult.Length > 0 ? i.LastResult : "never ran") @if ((i.LastEnd ?? i.LastStart) is { } at) { <div class="od-muted">@TimeText.Ago(at, Time.GetUtcNow())</div> }</td>
+                                            <td class="od-number">@i.ItemsProcessed.ToString("N0")</td>
+                                            <td class="od-number">@i.ItemsFailed.ToString("N0")</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
+                    </div>
+                    <div>
+                        <h3>Indexes</h3>
+                        @if (indexes.Count == 0)
+                        {
+                            <p class="od-muted">None listed.</p>
+                        }
+                        else
+                        {
+                            <table class="od-table">
+                                <thead><tr><th>Index</th><th class="od-number">Documents</th><th class="od-number">Size</th><th></th></tr></thead>
+                                <tbody>
+                                    @foreach (var i in indexes)
+                                    {
+                                        <tr>
+                                            <td>@i.Name</td>
+                                            <td class="od-number">@i.Documents.ToString("N0")</td>
+                                            <td class="od-number">@BlobRules.Size(i.StorageBytes)</td>
+                                            <td><button type="button" class="od-link" @onclick="() => New(s.Service, i.Name)">Search it</button></td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
+                    </div>
+                </div>
+            </section>
+        }
+    }
+}
+else
+{
+    <div class="od-queries">
+        <nav class="od-query-list" aria-label="Saved searches">
+            <div class="od-actions"><FluentButton IconStart="@(new Icons.Regular.Size16.Add())" OnClick="() => New(null, null)">New search</FluentButton></div>
+            @if (Search.Saved.Count == 0)
+            {
+                <p class="od-muted od-small">No saved searches yet.</p>
+            }
+            <ul>
+                @foreach (var saved in Search.Saved.OrderBy(q => q.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    <li><a class="@(saved.Id == _query.Id ? "on" : "")" href="search?id=@saved.Id"><span>@saved.Name</span>@if (saved.Alert is not null) { <span class="od-tag">alert</span> }</a></li>
+                }
+            </ul>
+        </nav>
+        <section class="od-query-editor">
+            <div class="od-form">
+                <label>Name <FluentTextField @bind-Value="_query.Name" Placeholder="e.g. Orders indexed today" /></label>
+                <label>Service
+                    <select class="od-select" value="@($"{_query.Environment}|{_query.Service}")" @onchange="ServiceChanged">
+                        <option value="|">Pick one…</option>
+                        @if (_query.Service.Length > 0 && Services.All(s => s.Name != _query.Service || s.EnvironmentName != _query.Environment))
+                        {
+                            <option value="@($"{_query.Environment}|{_query.Service}")">@_query.Service (@_query.Environment)</option>
+                        }
+                        @foreach (var s in Services)
+                        {
+                            <option value="@($"{s.EnvironmentName}|{s.Name}")">@s.Name (@s.EnvironmentName)</option>
+                        }
+                    </select>
+                </label>
+                <label>Index
+                    <input class="od-select" list="od-search-indexes" @bind="_query.Index" />
+                    <datalist id="od-search-indexes">
+                        @foreach (var i in Data.Value?.Items.FirstOrDefault(s => s.Service.Name == _query.Service && s.Service.EnvironmentName == _query.Environment)?.Indexes ?? [])
+                        {
+                            <option value="@i.Name"></option>
+                        }
+                    </datalist>
+                </label>
+                <FluentButton Appearance="Appearance.Lightweight" OnClick="SwitchEditor">@(_query.Json is null ? "Edit as JSON" : "Back to the form")</FluentButton>
+            </div>
+            @if (_editorProblem is not null)
+            {
+                <p class="od-warn">@_editorProblem</p>
+            }
+            @if (_query.Json is null)
+            {
+                <div class="od-form">
+                    <label>Search for <FluentTextField @bind-Value="_query.Search" Placeholder="* for everything" /></label>
+                    <label>Filter <FluentTextField @bind-Value="_query.Filter" Placeholder="status eq 'failed'" /></label>
+                    <label>Fields <FluentTextField @bind-Value="_query.Select" Placeholder="all, or id,title,updated" /></label>
+                    <label>Sort by <FluentTextField @bind-Value="_query.OrderBy" Placeholder="updated desc" /></label>
+                    <label>At most <input type="number" class="od-select" min="1" max="1000" @bind="_query.Top" /></label>
+                </div>
+            }
+            else
+            {
+                <textarea class="od-query-text" rows="10" spellcheck="false" aria-label="Search request (JSON)" @bind="_query.Json"></textarea>
+            }
+
+            <div class="od-form">
+                <label>Alert when
+                    <select class="od-select" value="@(_query.Alert?.Condition.ToString() ?? "")" @onchange="AlertChanged">
+                        <option value="">never</option>
+                        <option value="@SearchAlertCondition.CountBelow">fewer documents match than</option>
+                        <option value="@SearchAlertCondition.CountAbove">more documents match than</option>
+                        <option value="@SearchAlertCondition.NewestOlderThanHours">the newest is older than (hours)</option>
+                    </select>
+                </label>
+                @if (_query.Alert is { } alert)
+                {
+                    <input type="number" class="od-select" min="0" step="any" aria-label="Alert limit" @bind="alert.Threshold" />
+                    @if (alert.Condition == SearchAlertCondition.NewestOlderThanHours)
+                    {
+                        <label>by date field <FluentTextField @bind-Value="alert.DateField" Placeholder="updated" /></label>
+                    }
+                    <label>as
+                        <select class="od-select" @bind="alert.Severity">
+                            <option value="@Severity.Info">Info</option>
+                            <option value="@Severity.Warning">Warning</option>
+                            <option value="@Severity.Error">Error</option>
+                        </select>
+                    </label>
+                }
+            </div>
+            <div class="od-actions">
+                <FluentButton Appearance="Appearance.Accent" Disabled="_result.IsRefreshing || !Runnable" OnClick="RunAsync">Run</FluentButton>
+                <FluentButton Disabled="!Runnable || string.IsNullOrWhiteSpace(_query.Name)" OnClick="Save">Save</FluentButton>
+                @if (Search.Saved.Any(q => q.Id == _query.Id))
+                {
+                    <FluentButton Appearance="Appearance.Lightweight" OnClick="Delete">@(_confirmDelete ? "Really delete?" : "Delete")</FluentButton>
+                }
+                @if (_saved)
+                {
+                    <span class="od-good">Saved.</span>
+                }
+            </div>
+
+            @if (_result.IsRefreshing)
+            {
+                <FluentProgressRing Width="20px" />
+            }
+            else if (_result.Problem is { } problem)
+            {
+                <WhyPanel Explanation="problem.Explanation" Open="true" />
+            }
+            else if (_result.Value is { } result)
+            {
+                <p class="od-muted">@(result.Count is { } count ? $"{count:N0} document{(count == 1 ? "" : "s")} match" : "Done"), @result.Documents.Rows.Count shown, in @result.Documents.Duration.TotalMilliseconds.ToString("N0") ms.</p>
+                <ResultTable Result="result.Documents" />
+            }
+        </section>
+    </div>
+}
+
+<Flyout Open="_open is not null" OpenChanged="_ => _open = null" Title="@(_open?.Indexer.Name ?? "")">
+    @if (_open is { } open)
+    {
+        var i = open.Indexer;
+        var problem = SearchRules.Evaluate(i);
+        @if (problem is { } p)
+        {
+            <p><SeverityBadge Severity="p.Severity" /> <strong>@p.Title</strong></p>
+            <LikelyCause Text="@SearchRules.IndexerText(i, open.Service)" />
+        }
+        else
+        {
+            <p class="od-good">@(i.LastResult.Length == 0 ? "It has never run." : "Its last run was fine.")</p>
+        }
+        @if (i.ErrorMessage is { } error)
+        {
+            <pre class="od-pre">@error</pre>
+        }
+        @if (i.Errors.Count > 0)
+        {
+            <h3>Failed items (first @i.Errors.Count of @i.ItemsFailed.ToString("N0"))</h3>
+            @foreach (var e in i.Errors)
+            {
+                <pre class="od-pre">@e</pre>
+            }
+        }
+        @if (i.Warnings.Count > 0)
+        {
+            <h3>Warnings (first @i.Warnings.Count of @i.WarningCount.ToString("N0"))</h3>
+            @foreach (var w in i.Warnings)
+            {
+                <pre class="od-pre">@w</pre>
+            }
+        }
+        <dl class="od-facts">
+            <dt>Fills index</dt><dd>@i.TargetIndex</dd>
+            <dt>Status</dt><dd>@i.Status</dd>
+            <dt>Last run</dt><dd>@(i.LastStart?.ToLocalTime().ToString("g") ?? "never")@(i.LastStart is { } from && i.LastEnd is { } to ? $", took {(to - from).TotalMinutes:0.#} min" : "")</dd>
+            <dt>Service</dt><dd>@open.Service.Name <PortalLink Provider="@open.Service.Provider" ResourceId="@open.Service.Id" /></dd>
+        </dl>
+    }
+</Flyout>
+
+@code {
+    [SupplyParameterFromQuery(Name = "env")] public string? EnvParameter { get; set; }
+    [SupplyParameterFromQuery(Name = "q")] public string? TextParameter { get; set; }
+
+    /// <summary>A saved search to open.</summary>
+    [SupplyParameterFromQuery(Name = "id")] public string? IdParameter { get; set; }
+
+    private readonly CancellationTokenSource _leaving = new();
+    private bool _searches;
+    private string? _text;
+    private string? _environment;
+    private (SearchServiceInfo Service, IndexerStatus Indexer)? _open;
+    private SavedSearchQuery _query = new();
+    private PageData<SearchResult> _result = new();
+    private string? _lastId;
+    private string? _editorProblem;
+    private bool _saved;
+    private bool _confirmDelete;
+
+    private PageData<Gathered<SearchServiceView>> Data { get; set; } = new();
+
+    private IEnumerable<SearchServiceInfo> Services => (Data.Value?.Items ?? []).Select(v => v.Service);
+
+    private bool Runnable => _query.Service.Length > 0 && !string.IsNullOrWhiteSpace(_query.Index);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _text = TextParameter;
+        _environment = EnvParameter;
+        Settings.Changed += OnSettingsChanged;
+        await LoadAsync();
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (IdParameter == _lastId)
+            return;
+        _lastId = IdParameter;
+        if (Guid.TryParse(IdParameter, out var id) && Search.Saved.FirstOrDefault(q => q.Id == id) is { } saved)
+        {
+            _searches = true;
+            Edit(saved.Copy());
+        }
+    }
+
+    private string CacheKey() => $"search|{string.Join(',', Settings.SelectedEnvironments().Select(e => $"{e.Id}:{string.Join(';', e.Scopes.Select(s => s.Id))}"))}";
+
+    private async Task LoadAsync()
+    {
+        Data = Cache.Get<Gathered<SearchServiceView>>(CacheKey());
+        if (!Data.HasValue && Settings.SelectedEnvironments().Count > 0)
+            await RefreshAsync();
+    }
+
+    private Task RefreshAsync()
+    {
+        var environments = Settings.SelectedEnvironments();
+        return Data.RefreshAsync(async ct =>
+        {
+            var services = await Search.GetAsync(environments, indexersOnly: false, ct);
+            return new PageLoad<Gathered<SearchServiceView>>(services, services.BlindSpots);
+        }, ex => Explanations.Explain(ex, "Reading search services"), Time, _leaving.Token);
+    }
+
+    private void OnSettingsChanged() => _ = InvokeAsync(async () =>
+    {
+        if (_leaving.IsCancellationRequested)
+            return;
+        if (!ReferenceEquals(Data, Cache.Get<Gathered<SearchServiceView>>(CacheKey())))
+            await LoadAsync();
+        StateHasChanged();
+    });
+
+    private async Task KeysChanged(ChangeEventArgs e)
+    {
+        if (Enum.TryParse<SearchKeyUse>(e.Value?.ToString(), out var use))
+        {
+            Keys.Use = use;
+            await RefreshAsync();
+        }
+    }
+
+    private void OpenSearches()
+    {
+        _searches = true;
+        if (_query.Service.Length == 0 && Search.Saved.Count > 0)
+            Edit(Search.Saved.OrderBy(q => q.Name, StringComparer.OrdinalIgnoreCase).First().Copy());
+    }
+
+    private void New(SearchServiceInfo? service, string? index)
+    {
+        _searches = true;
+        Edit(new SavedSearchQuery { Environment = service?.EnvironmentName ?? "", Service = service?.Name ?? "", Index = index ?? "" });
+    }
+
+    private void Edit(SavedSearchQuery query)
+    {
+        _query = query;
+        _result = new PageData<SearchResult>();
+        _editorProblem = null;
+        _saved = false;
+        _confirmDelete = false;
+    }
+
+    private void ServiceChanged(ChangeEventArgs e)
+    {
+        var parts = (e.Value?.ToString() ?? "|").Split('|', 2);
+        (_query.Environment, _query.Service) = (parts[0], parts[1]);
+    }
+
+    private void SwitchEditor()
+    {
+        _editorProblem = null;
+        if (_query.Json is null)
+            _query.Json = SearchRules.ToJson(_query);
+        else
+            _editorProblem = SearchRules.FromJson(_query);
+    }
+
+    private void AlertChanged(ChangeEventArgs e)
+    {
+        if (!Enum.TryParse<SearchAlertCondition>(e.Value?.ToString(), out var condition))
+        {
+            _query.Alert = null;
+            return;
+        }
+        _query.Alert ??= new SearchAlertRule();
+        if (_query.Alert.Condition != condition)
+            _query.Alert.Threshold = condition switch { SearchAlertCondition.CountBelow => 1, SearchAlertCondition.CountAbove => 0, _ => 24 };
+        _query.Alert.Condition = condition;
+    }
+
+    private async Task RunAsync()
+    {
+        var query = _query.Copy();
+        var result = _result = new PageData<SearchResult>();
+        await result.RefreshAsync(async ct => new PageLoad<SearchResult>(await Search.RunAsync(query, ct), []), ex => Explanations.Explain(ex, "Running the search"), Time, _leaving.Token);
+    }
+
+    private void Save()
+    {
+        Search.Save(_query);
+        _saved = true;
+    }
+
+    private void Delete()
+    {
+        if (!_confirmDelete)
+        {
+            _confirmDelete = true;
+            return;
+        }
+        Search.Delete(_query.Id);
+        Edit(new SavedSearchQuery());
+    }
+
+    private bool Has(string field) => string.IsNullOrWhiteSpace(_text) || field.Contains(_text.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

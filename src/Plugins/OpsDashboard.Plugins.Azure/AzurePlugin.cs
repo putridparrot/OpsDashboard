@@ -14,7 +14,7 @@ public sealed class AzurePlugin : IOpsPlugin
 
     public string Name => "Azure";
 
-    public string Description => "Signs in with your Azure CLI login; reads subscriptions, resources, AKS clusters, Service Health and Resource Health, and runs KQL (Resource Graph, Log Analytics). Read-only.";
+    public string Description => "Signs in with your Azure CLI login; reads subscriptions, resources, AKS clusters, Service Health and Resource Health, runs KQL (Resource Graph, Log Analytics), and reads cost, AI Search and Blob storage. Read-only.";
 
     public IReadOnlyList<NavItem> NavItems { get; } = [new("Azure status", "azure/status", "HeartPulse", 40)];
 
@@ -30,6 +30,7 @@ public sealed class AzurePlugin : IOpsPlugin
         services.AddSingleton<ResourceGraphClient>();
         services.AddSingleton<IResourceInventoryProvider, AzureResourceInventory>();
         services.AddSingleton<IKubernetesClusterProvider, AzureKubernetesProvider>();
+        services.AddSingleton<IClusterMonitoringProvider, ContainerInsights>();
         services.AddSingleton<IServiceHealthProvider, AzureServiceHealth>();
         services.AddSingleton<Core.Queries.IQueryRunner, AzureQueries>();
         services.AddSingleton<AzureServiceMap>();
@@ -38,6 +39,27 @@ public sealed class AzurePlugin : IOpsPlugin
         services.AddSingleton<ICacheProvider, AzureRedis>();
         services.AddSingleton<IRealtimeProvider, AzureSignalR>();
         services.AddSingleton<IDataPlaneTokens, AzureDataPlaneTokens>();
+        services.AddSingleton<IErrorKnowledge, AzureErrorKnowledge>();
+        services.AddSingleton<IErrorKnowledge, LogQueryErrorKnowledge>();
+        services.AddSingleton<IDependencyLookup, AzureDependencyLookup>();
+        services.AddSingleton<Core.Telemetry.ITelemetryProvider, AzureTelemetry>();
+        services.AddSingleton<Core.Changes.IChangeSource, AzureResourceChanges>();
+        services.AddSingleton<Core.Changes.IChangeSource, AzureConfigChanges>();
+        services.AddSingleton<ArmHttp>();
+        services.AddSingleton<Core.Expiry.IExpiryProvider, AzureExpiry>();
+        services.AddSingleton<Core.Messaging.IMessagingProvider, AzureMessaging>();
+        services.AddSingleton<Core.Pipelines.IPipelineProvider, AzurePipelines>();
+        services.AddSingleton<Core.Alerts.IAlertProvider, AzureAlerts>();
+        services.AddSingleton<IErrorKnowledge, AzureHealthKnowledge>();
+        services.AddSingleton<Core.Signals.ISignalSource, AzureMetricSignals>();
+        services.AddSingleton<Core.Signals.ISignalSource, AzureLimitSignals>();
+        services.AddSingleton<Core.Releases.IDeploymentHistoryProvider, AppServiceDeployments>();
+        services.AddSingleton<Core.Releases.ICiProvider, AzureDevOps>();
+        services.AddSingleton<AzureDataHttp>();
+        services.AddSingleton<Core.Snapshots.ICostProvider, AzureCost>();
+        services.AddSingleton<Core.Data.ISearchProvider, AzureSearch>();
+        services.AddSingleton<Core.Data.IBlobProvider, AzureBlobs>();
+        services.AddSingleton<IErrorKnowledge, AzureDataKnowledge>();
 
         foreach (var rule in AzureRules.All)
             services.AddSingleton<IExplanationRule>(rule);

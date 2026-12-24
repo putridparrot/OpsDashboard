@@ -66,6 +66,24 @@ public sealed class EventArchive
             """,
             ("$cluster", clusterKey), ("$ns", ns), ("$prefix", Like(namePrefix) + "%"), ("$since", Stamp(since)));
 
+    /// <summary>Events about any of these objects (e.g. pod names) in these clusters that were active between the two times.</summary>
+    public IReadOnlyList<ArchivedEvent> ForNames(IReadOnlyCollection<string> clusterKeys, IReadOnlyCollection<string> names, DateTimeOffset from, DateTimeOffset to)
+    {
+        if (names.Count == 0 || clusterKeys.Count == 0)
+            return [];
+        var parameters = names.Take(200).Select((n, i) => ($"$n{i}", (object?)n)).ToList();
+        var sql = $"SELECT json FROM k8s_events WHERE name IN ({string.Join(", ", parameters.Select(p => p.Item1))}) AND last_seen >= $from ORDER BY last_seen";
+        return Read(sql, [.. parameters, ("$from", Stamp(from))])
+            .Where(e => clusterKeys.Contains(e.Cluster) && (e.FirstSeen ?? e.LastSeen) <= to)
+            .ToList();
+    }
+
+    /// <summary>Deployments scaling their ReplicaSets (rollouts and scaling) in these clusters, in the range.</summary>
+    public IReadOnlyList<ArchivedEvent> Scaling(IReadOnlyCollection<string> clusterKeys, DateTimeOffset from, DateTimeOffset to) =>
+        Read("SELECT json FROM k8s_events WHERE last_seen >= $from AND json LIKE '%ScalingReplicaSet%' ORDER BY last_seen", ("$from", Stamp(from)))
+            .Where(e => clusterKeys.Contains(e.Cluster) && e.Reason == "ScalingReplicaSet" && (e.FirstSeen ?? e.LastSeen) <= to)
+            .ToList();
+
     public IReadOnlyList<ArchivedEvent> Recent(IReadOnlyCollection<string> clusterKeys, DateTimeOffset since, int max = 2000) =>
         Read("SELECT json FROM k8s_events WHERE last_seen >= $since ORDER BY last_seen DESC LIMIT $max", ("$since", Stamp(since)), ("$max", max))
             .Where(e => clusterKeys.Contains(e.Cluster))

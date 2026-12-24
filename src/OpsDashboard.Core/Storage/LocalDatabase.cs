@@ -79,6 +79,32 @@ public sealed class LocalDatabase : IDisposable
         }
     }
 
+    public List<(string First, string Second)> QueryPairs(string sql, params (string Name, object? Value)[] parameters)
+    {
+        lock (_gate)
+        {
+            using var command = Create(sql, parameters);
+            using var reader = command.ExecuteReader();
+            var values = new List<(string, string)>();
+            while (reader.Read())
+                values.Add((reader.GetString(0), reader.GetString(1)));
+            return values;
+        }
+    }
+
+    public List<T> Query<T>(string sql, Func<SqliteDataReader, T> read, params (string Name, object? Value)[] parameters)
+    {
+        lock (_gate)
+        {
+            using var command = Create(sql, parameters);
+            using var reader = command.ExecuteReader();
+            var rows = new List<T>();
+            while (reader.Read())
+                rows.Add(read(reader));
+            return rows;
+        }
+    }
+
     public void Dispose() => _connection.Dispose();
 
     private SqliteCommand Create(string sql, (string Name, object? Value)[] parameters)

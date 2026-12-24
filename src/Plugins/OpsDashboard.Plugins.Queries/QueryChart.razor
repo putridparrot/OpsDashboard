@@ -1,0 +1,55 @@
+@* A query's result over time, when it has that shape, with the deployments that happened in between marked on it. *@
+@using OpsDashboard.Core.Changes
+@implements IDisposable
+@inject ChangeService Changes
+@inject SettingsService Settings
+
+@if (_chart is { } chart)
+{
+    <TimeChart Data="chart" Markers="_markers.Changes" />
+    @if (_markers.BlindSpots.Count > 0)
+    {
+        <details class="od-small">
+            <summary class="od-muted">Some deployments may be missing from the chart</summary>
+            <BlindSpotList Items="_markers.BlindSpots" />
+        </details>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public QueryResult Result { get; set; } = default!;
+
+    [Parameter, EditorRequired] public SavedQuery Query { get; set; } = default!;
+
+    private static readonly ChangeList None = new([], []);
+    private readonly CancellationTokenSource _leaving = new();
+    private QueryResult? _built;
+    private TimeChartData? _chart;
+    private ChangeList _markers = None;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ReferenceEquals(_built, Result))
+            return;
+        var result = _built = Result;
+        _chart = TimeChartData.From(result);
+        _markers = None;
+        if (_chart is not { } chart)
+            return;
+        try
+        {
+            var found = await Changes.DeploymentsAsync(new ChangeQuery(QueryRules.EnvironmentsOf(Query, Settings.Current.Environments), chart.Start, chart.End), _leaving.Token);
+            if (ReferenceEquals(_built, result))
+                _markers = found;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

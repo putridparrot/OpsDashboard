@@ -6,6 +6,7 @@
 @inject TimeProvider Time
 @inject ServiceHealthService Health
 @inject IEnumerable<IOverviewContributor> Contributors
+@inject OpsDashboard.Core.Planning.PlannedWorkService PlannedWork
 
 <PageHeader Title="Overview" Description="@Today">
     <WhatItShows>
@@ -14,7 +15,7 @@
     </WhatItShows>
     <HowItWorks>
         <p>Background checks run on their own schedule while the app is open. Each run reports the problems it sees;
-            repeats are merged into one finding, and a finding that stops being reported is marked Cleared.
+            repeats are merged into one finding, and a finding that stops being reported for a while (30 minutes by default) is marked Cleared. Findings raised during planned work are held: shown, but no notification until it ends.
             Everything here is read from the app's local database, so it shows at once.</p>
     </HowItWorks>
     <SeeItYourself>
@@ -27,6 +28,16 @@
     <FluentMessageBar Intent="MessageIntent.Info" AllowDismiss="false" Title="Start here">
         Add an environment (for example "prod") and the cloud subscriptions it covers in <a href="settings">Settings</a>.
         Checks start working as soon as there's something to check.
+    </FluentMessageBar>
+}
+
+@foreach (var work in _plannedWork)
+{
+    var active = work.IsActive(Now);
+    <FluentMessageBar Intent="@(active ? MessageIntent.Warning : MessageIntent.Info)" AllowDismiss="false"
+                      Title="@(active ? $"Planned work until {work.End.ToLocalTime():HH:mm}: {work.Title}" : $"Planned work from {work.Start.ToLocalTime():ddd HH:mm}: {work.Title}")">
+        @work.Where. New findings there are held: recorded, but no notification until it ends@(work.LetCriticalThrough ? " (critical ones still notify)" : "").
+        <a href="planned-work">Planned work</a>
     </FluentMessageBar>
 }
 
@@ -73,6 +84,10 @@
                         <SeverityBadge Severity="finding.Severity" />
                         <a href="findings?key=@Uri.EscapeDataString(finding.Key)">@finding.Title</a>
                         <span class="od-muted od-small">since @TimeText.Ago(finding.FirstSeen, Now)</span>
+                        @if (finding.IsHeld(Now))
+                        {
+                            <span class="od-tag" title="Raised during planned work: no notification until @finding.HeldUntil?.ToLocalTime().ToString("HH:mm")">held</span>
+                        }
                     </li>
                 }
             </ul>
@@ -161,6 +176,7 @@
 
 @code {
     private IReadOnlyList<Finding> _open = [];
+    private IReadOnlyList<OpsDashboard.Core.Planning.PlannedWork> _plannedWork = [];
     private Dictionary<string, CheckRun> _runs = [];
     private IReadOnlyList<BlindSpot> _blindSpots = [];
     private IReadOnlyList<OverviewItem> _pinned = [];
@@ -179,6 +195,7 @@
         Findings.Changed += OnChanged;
         Scheduler.Changed += OnChanged;
         Health.Changed += OnChanged;
+        PlannedWork.Changed += OnChanged;
         foreach (var contributor in Contributors)
             contributor.Changed += OnChanged;
         _ = TickAsync();
@@ -201,6 +218,7 @@
     private void Load()
     {
         _open = Findings.Open();
+        _plannedWork = PlannedWork.Current().Where(w => w.Start - Now < TimeSpan.FromHours(24)).ToList();
         _runs = Scheduler.LatestRuns().ToDictionary(r => r.CheckId);
         _blindSpots = _runs.Values.SelectMany(r => r.BlindSpots).ToList();
         _pinned = Contributors.SelectMany(c => c.Items()).OrderBy(i => i.Order).ThenBy(i => i.Title).ToList();
@@ -230,6 +248,7 @@
         Findings.Changed -= OnChanged;
         Scheduler.Changed -= OnChanged;
         Health.Changed -= OnChanged;
+        PlannedWork.Changed -= OnChanged;
         foreach (var contributor in Contributors)
             contributor.Changed -= OnChanged;
         _leaving.Cancel();

@@ -1,0 +1,96 @@
+@* Every call in one operation on a shared timeline, nested under its parent. Failed calls and the likely origin stand out. *@
+
+@if (Calls.Count == 0)
+{
+    <p class="od-muted">No calls.</p>
+}
+else
+{
+    <table class="od-table od-waterfall">
+        <thead>
+            <tr><th>+ms</th><th>Type</th><th>Call</th><th>Service</th><th>Result</th><th class="od-number">Duration</th><th class="od-waterfall-bar-col">Timeline</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var (call, depth) in Ordered())
+            {
+                var offset = (call.Timestamp - Start).TotalMilliseconds;
+                var left = Total <= 0 ? 0 : Math.Clamp(offset / Total * 100, 0, 100);
+                var width = Total <= 0 ? 0 : Math.Max(0.5, Math.Min(100 - left, call.Duration.TotalMilliseconds / Total * 100));
+                var isRoot = ReferenceEquals(call, RootCause);
+                <tr class="@(isRoot ? "od-row-selected" : call.Failed || call.IsErrorLog ? "od-row-bad" : "")">
+                    <td class="od-number od-muted">@offset.ToString("N0")</td>
+                    <td class="od-small">@call.ItemType</td>
+                    <td style="padding-left: @(8 + depth * 14)px">
+                        @CallAnalyzer.Describe(call)
+                        @if (isRoot)
+                        {
+                            <span class="od-tag warn">likely origin</span>
+                        }
+                        @if (call.Detail.Length > 0 && call.ItemType is "exception" or "trace")
+                        {
+                            <div class="od-small od-muted od-prewrap">@Truncate(call.Detail, 300)</div>
+                        }
+                    </td>
+                    <td class="od-small">@call.Role@(call.Instance.Length > 0 ? $" · {call.Instance}" : "")</td>
+                    <td class="@(call.Failed ? "od-bad" : "")">@call.ResultCode</td>
+                    <td class="od-number">@(call.Duration > TimeSpan.Zero ? CallAnalyzer.FormatDuration(call.Duration) : "")</td>
+                    <td class="od-waterfall-bar-col">
+                        <div class="od-waterfall-track">
+                            <div class="od-waterfall-bar @(call.Failed ? "bad" : "")" style="left: @Css(left)%; width: @Css(width)%"></div>
+                        </div>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    @if (Hidden > 0)
+    {
+        <p class="od-muted od-small">@Hidden informational trace@(Hidden == 1 ? "" : "s") hidden. <button type="button" class="od-link" @onclick="() => _showTraces = true">Show them</button></p>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<CallRecord> Calls { get; set; } = [];
+
+    [Parameter] public CallRecord? RootCause { get; set; }
+
+    private bool _showTraces;
+
+    private DateTimeOffset Start => Calls.Min(c => c.Timestamp);
+
+    private double Total => Calls.Count == 0 ? 0 : (Calls.Max(c => c.Timestamp + c.Duration) - Start).TotalMilliseconds;
+
+    private int Hidden => _showTraces ? 0 : Calls.Count(c => c.ItemType == "trace" && !c.IsErrorLog);
+
+    /// <summary>Depth-first from the roots, so each call sits under the one that made it; calls whose parent isn't here are roots.</summary>
+    private IEnumerable<(CallRecord Call, int Depth)> Ordered()
+    {
+        var shown = Calls.Where(c => _showTraces || c.ItemType != "trace" || c.IsErrorLog).ToList();
+        var ids = shown.Where(c => c.Id.Length > 0).Select(c => c.Id).ToHashSet();
+        var children = shown.Where(c => c.ParentId.Length > 0 && ids.Contains(c.ParentId) && c.ParentId != c.Id)
+            .GroupBy(c => c.ParentId).ToDictionary(g => g.Key, g => g.OrderBy(c => c.Timestamp).ToList());
+        var seen = new HashSet<CallRecord>(ReferenceEqualityComparer.Instance);
+
+        IEnumerable<(CallRecord, int)> Walk(CallRecord call, int depth)
+        {
+            if (!seen.Add(call))
+                yield break;
+            yield return (call, Math.Min(depth, 8));
+            if (call.Id.Length > 0 && children.TryGetValue(call.Id, out var kids))
+                foreach (var kid in kids)
+                    foreach (var x in Walk(kid, depth + 1))
+                        yield return x;
+        }
+
+        foreach (var root in shown.Where(c => c.ParentId.Length == 0 || !ids.Contains(c.ParentId) || c.ParentId == c.Id).OrderBy(c => c.Timestamp))
+            foreach (var x in Walk(root, 0))
+                yield return x;
+        // Anything in a cycle or otherwise unreached, so nothing is silently dropped.
+        foreach (var rest in shown.Where(c => !seen.Contains(c)))
+            yield return (rest, 0);
+    }
+
+    private static string Css(double value) => value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "…";
+}

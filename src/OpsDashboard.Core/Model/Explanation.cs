@@ -9,7 +9,11 @@ public sealed record Explanation(
     string Summary,
     string LikelyCause,
     IReadOnlyList<string> WhatToCheck,
-    string? Command = null);
+    string? Command = null)
+{
+    /// <summary>When the "Why?" came from reading the error text: the exception, codes and dependencies found in it.</summary>
+    public Explanations.ErrorDiagnosis? Diagnosis { get; init; }
+}
 
 /// <summary>Something that couldn't be checked, and why. Pages list these instead of failing.</summary>
 public sealed record BlindSpot(string Source, string What, string Reason, Explanation? Explanation = null);
