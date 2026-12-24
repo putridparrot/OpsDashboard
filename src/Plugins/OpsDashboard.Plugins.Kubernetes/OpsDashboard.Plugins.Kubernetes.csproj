@@ -3,6 +3,8 @@
   <ItemGroup>
     <PackageReference Include="KubernetesClient" />
     <PackageReference Include="Cronos" />
+    <!-- Not used directly: KubernetesClient asks for a version with a known vulnerability (GHSA-r5w3-c3gf-w53h). -->
+    <PackageReference Include="YamlDotNet" />
   </ItemGroup>
 
   <ItemGroup>

@@ -224,7 +224,7 @@ public sealed class AzureTelemetry(ResourceGraphClient graph, TokenCredential cr
         var table = response.Value.Table;
         var columns = table.Columns.Select(c => c.Name).ToList();
         return table.Rows
-            .Select(row => new LogRow(Enumerable.Range(0, columns.Count).ToDictionary(i => columns[i], i => row[i])))
+            .Select(row => new LogRow(Enumerable.Range(0, columns.Count).ToDictionary(i => columns[i], i => (object?)row[i])))
             .ToList();
     }
 }
