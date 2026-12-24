@@ -68,8 +68,14 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-count { margin-left: 8px; background: var(--od-error); color: #fff; border-radius: 10px; padding: 0 7px; font-size: 11px; }
 
 .od-page-header { display: flex; flex-wrap: wrap; gap: 12px 24px; justify-content: space-between; align-items: flex-start; }
-.od-page-header h1 { font-size: 22px; font-weight: 600; margin: 0; }
-.od-page-header h1:focus { outline: none; }
+.od-page-heading { display: flex; align-items: center; gap: 8px; }
+.od-page-heading h1 { font-size: 22px; font-weight: 600; margin: 0; }
+.od-page-heading h1:focus { outline: none; }
+.od-history { display: inline-flex; gap: 2px; flex-shrink: 0; }
+.od-history-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--od-text); cursor: pointer; }
+.od-history-btn:hover:not(:disabled) { background: var(--od-panel); border-color: var(--od-border); }
+.od-history-btn:focus-visible { outline: none; border-color: var(--od-accent); }
+.od-history-btn:disabled { color: var(--od-muted); opacity: .45; cursor: default; }
 .od-page-header p { margin: 4px 0 0; }
 .od-page-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .od-flyout-backdrop { position: fixed; inset: 0; background: var(--od-shadow); opacity: .4; z-index: 900; }

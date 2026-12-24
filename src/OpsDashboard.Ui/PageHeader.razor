@@ -1,7 +1,10 @@
-@* Every page starts with this: title, environment picker and the help flyout (principle 5). *@
+@* Every page starts with this: back and forward, title, environment picker and the help flyout (principle 5). *@
 <header class="od-page-header">
     <div class="od-page-title">
-        <h1>@Title</h1>
+        <div class="od-page-heading">
+            <HistoryButtons />
+            <h1>@Title</h1>
+        </div>
         @if (Description is not null)
         {
             <p class="od-muted">@Description</p>

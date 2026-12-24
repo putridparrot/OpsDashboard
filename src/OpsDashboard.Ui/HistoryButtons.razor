@@ -1,0 +1,20 @@
+@implements IDisposable
+@inject HistoryService History
+
+@* Back and forward, before every page's title. Alt+arrows and the mouse's buttons do the same (shell.js). *@
+<span class="od-history" role="group" aria-label="History">
+    <button type="button" class="od-history-btn" disabled="@(!History.CanGoBack)" @onclick="History.Back" title="Back (Alt+←)" aria-label="Back">
+        <FluentIcon Value="@(new Icons.Regular.Size16.ArrowLeft())" Color="Color.Custom" CustomColor="currentColor" />
+    </button>
+    <button type="button" class="od-history-btn" disabled="@(!History.CanGoForward)" @onclick="History.Forward" title="Forward (Alt+→)" aria-label="Forward">
+        <FluentIcon Value="@(new Icons.Regular.Size16.ArrowRight())" Color="Color.Custom" CustomColor="currentColor" />
+    </button>
+</span>
+
+@code {
+    protected override void OnInitialized() => History.Changed += OnChanged;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => History.Changed -= OnChanged;
+}

@@ -5,6 +5,7 @@ using OpsDashboard.Core.Monitoring;
 using OpsDashboard.Core.Plugins;
 using OpsDashboard.Core.Settings;
 using OpsDashboard.Core.Storage;
+using OpsDashboard.Ui;
 
 namespace OpsDashboard.App;
 
@@ -37,6 +38,7 @@ public sealed class AppStartup : IAsyncDisposable
         services.AddFluentUIComponents();
         services.AddSingleton(host);
         services.AddSingleton<Core.Providers.IExternalLinks, ExternalLinks>();
+        services.AddScoped<HistoryService>();
         services.AddSingleton<ProblemNotifier>();
         services.AddSingleton<IOverviewCards, Cards.AppCards>();
         services.AddOpsDashboardCore(Database, Plugins);

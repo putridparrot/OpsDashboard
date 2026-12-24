@@ -64,6 +64,8 @@ under the local app-data folder (`%LOCALAPPDATA%` on Windows, `~/Library/Applica
   page.
 - **Top bar**: the app name, the open-findings summary (links to Findings) and the theme button, which cycles
   System → Light → Dark.
+- **Back and forward**: before every page's title, or Alt+← / Alt+→ (outside text boxes), or the mouse's back and
+  forward buttons. The app keeps its own list (`NavigationHistory`), and going back reopens the page at that address.
 - **Tray (Windows)**: Settings → *Window and tray*. Minimizing hides to the tray (on by default); closing can also
   keep the app running there, in which case you exit from the tray menu. A notification pops up when a new Error or
   Critical finding opens while the window isn't in front.
