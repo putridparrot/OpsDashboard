@@ -8,6 +8,7 @@ public static class ProviderNames
     public const string Azure = "azure";
     public const string Aws = "aws";
     public const string Gcp = "gcp";
+    public const string Cloudflare = "cloudflare";
 }
 
 /// <summary>A capability result plus anything that couldn't be checked.</summary>

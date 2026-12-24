@@ -22,6 +22,7 @@
     <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Telemetry\OpsDashboard.Plugins.Telemetry.csproj" />
     <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Timeline\OpsDashboard.Plugins.Timeline.csproj" />
     <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Health\OpsDashboard.Plugins.Health.csproj" />
+    <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Cloudflare\OpsDashboard.Plugins.Cloudflare.csproj" />
     <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Signals\OpsDashboard.Plugins.Signals.csproj" />
     <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Releases\OpsDashboard.Plugins.Releases.csproj" />
     <ProjectReference Include="..\Plugins\OpsDashboard.Plugins.Data\OpsDashboard.Plugins.Data.csproj" />

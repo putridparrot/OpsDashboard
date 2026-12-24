@@ -1,0 +1,89 @@
+@* Which services and data centres matter: only those raise findings, and reach the Overview and the Timeline. *@
+@inject SettingsService Settings
+
+<div>
+    <p class="od-small">Only what you follow raises findings and shows on the Overview and the Timeline. This page always shows the rest too.</p>
+    <FluentTextField @bind-Value="_filter" @bind-Value:event="oninput" Placeholder="Find a service, city or airport code" Style="width: 100%;" />
+
+    <h3>Services</h3>
+    <label><input type="checkbox" @bind="_allServices" /> All services</label>
+    @if (!_allServices)
+    {
+        <details open>
+            <summary>@Status.Services.Count(c => _services.Contains(c.Id)) of @Status.Services.Count() chosen</summary>
+            @foreach (var c in Status.Services.Where(Shown))
+            {
+                @Pick(c.Id, c.Name, _services)
+            }
+        </details>
+    }
+
+    <h3>Data centres</h3>
+    <p class="od-small od-muted">Traffic moves to another data centre when one is down or in maintenance, so follow only the ones near your users.</p>
+    @foreach (var region in Status.Regions)
+    {
+        var all = Status.DataCentres.Where(c => c.GroupId == region.Id).ToList();
+        var shown = all.Where(Shown).ToList();
+        @if (shown.Count > 0)
+        {
+            var whole = _dataCentres.Contains(region.Id);
+            <details style="margin: 6px 0;" open="@(!string.IsNullOrWhiteSpace(_filter))">
+                <summary>@region.Name <span class="od-muted od-small">@(whole ? "all" : all.Count(c => _dataCentres.Contains(c.Id)).ToString()) of @all.Count</span></summary>
+                @Pick(region.Id, $"All of {region.Name}", _dataCentres)
+                @if (!whole)
+                {
+                    @foreach (var c in shown)
+                    {
+                        @Pick(c.Id, c.Name, _dataCentres)
+                    }
+                }
+            </details>
+        }
+    }
+
+    <div class="od-actions">
+        <FluentButton Appearance="Appearance.Accent" OnClick="Save">Save</FluentButton>
+    </div>
+    @if (_saved)
+    {
+        <p class="od-muted od-small">Saved. Findings follow at the next Provider health check, within 10 minutes.</p>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public CloudflareStatus Status { get; set; } = default!;
+
+    private string? _filter;
+    private bool _allServices;
+    private HashSet<string> _services = [];
+    private HashSet<string> _dataCentres = [];
+    private bool _saved;
+
+    protected override void OnInitialized()
+    {
+        var s = Settings.Plugin<CloudflareSettings>(CloudflarePlugin.PluginId);
+        (_allServices, _services, _dataCentres) = (s.AllServices, [.. s.Services], [.. s.DataCentres]);
+    }
+
+    private bool Shown(CloudflareComponent c) => string.IsNullOrWhiteSpace(_filter) || c.Name.Contains(_filter.Trim(), StringComparison.CurrentCultureIgnoreCase);
+
+    private RenderFragment Pick(string id, string name, HashSet<string> chosen) =>
+        @<label style="display: block; padding: 2px 0 2px 16px;"><input type="checkbox" checked="@chosen.Contains(id)" @onchange="e => Set(chosen, id, e.Value is true)" /> @name</label>;
+
+    private void Set(HashSet<string> chosen, string id, bool on)
+    {
+        _ = on ? chosen.Add(id) : chosen.Remove(id);
+        _saved = false;
+    }
+
+    private void Save()
+    {
+        Settings.UpdatePlugin<CloudflareSettings>(CloudflarePlugin.PluginId, s =>
+        {
+            s.AllServices = _allServices;
+            s.Services = [.. _services.Order()];
+            s.DataCentres = [.. _dataCentres.Order()];
+        });
+        _saved = true;
+    }
+}

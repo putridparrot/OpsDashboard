@@ -27,6 +27,7 @@ under the local app-data folder (`%LOCALAPPDATA%` on Windows, `~/Library/Applica
 | `src/OpsDashboard.Desktop.Windows` | Windows host: WPF + BlazorWebView, tray icon (coloured by the worst open finding), notifications, dark title bar. |
 | `src/OpsDashboard.Desktop.CrossPlatform` | macOS / Linux host: Photino window (also runs on Windows, without a tray). |
 | `src/Plugins/OpsDashboard.Plugins.Azure` | Azure: sign-in (Azure CLI / azd / Azure PowerShell login), subscriptions and resource groups, Resource Graph inventory, AKS clusters (and what Container Insights recorded about them), Service Health and Resource Health (the **Azure status** page), Azure Monitor alerts (the **Azure alerts** page), KQL against Resource Graph and Log Analytics, Azure "Why?" rules. |
+| `src/Plugins/OpsDashboard.Plugins.Cloudflare` | Cloudflare's public status (no sign-in): incidents, maintenance, services and data centres. |
 | `src/Plugins/OpsDashboard.Plugins.Inventory` | The cloud-neutral Resources page. |
 | `src/Plugins/OpsDashboard.Plugins.Kubernetes` | Kubernetes: problems, workloads, routes, Helm releases, events archive, workload pages with pod stories, live logs. |
 | `src/Plugins/OpsDashboard.Plugins.Queries` | The query library: save, run and pin queries (in any language a provider offers) to the Overview. |
@@ -158,6 +159,12 @@ Other clouds plug in through `IClusterMonitoringProvider`.
   Graph (`ServiceHealthResources`, `HealthResources`); Reader is enough. The *Provider health* background check
   raises active issues, advisories and maintenance starting within 3 days as findings. Other clouds plug in through
   `IServiceHealthProvider`.
+- **Cloudflare status** (`/cloudflare/status`, Cloudflare plugin): open incidents with Cloudflare's updates, maintenance, and the
+  state of each service and data centre, from its public status page (`cloudflarestatus.com/api/v2`). It needs no account or
+  sign-in, and says nothing about your own Cloudflare account. *What I follow* picks the services and data centres that matter
+  (at first every service and no data centres, as some data centre is nearly always in maintenance); those raise findings through
+  *Provider health* and show on the Overview and the Timeline, at Cloudflare's own severity. Public status belongs to no
+  environment, so its provider sets `IServiceHealthProvider.NeedsScopes` to false and is asked once.
 - **Queries**: a library of saved queries. Azure offers KQL against **Resource Graph** (your resources across the
   environment's subscriptions) and against a **Log Analytics workspace or Application Insights** resource (with a
   time range). Run a query and see the results with the matching CLI command. **Pin** it to show it on the Overview

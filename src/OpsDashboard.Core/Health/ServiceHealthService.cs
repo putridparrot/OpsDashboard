@@ -29,10 +29,12 @@ public sealed class ServiceHealthService(IEnumerable<IServiceHealthProvider> pro
     public async Task<HealthOverview> GetAsync(IReadOnlyList<EnvironmentDefinition> environments, CancellationToken cancellationToken, string? provider = null, bool remember = false)
     {
         var blindSpots = new List<BlindSpot>();
-        var calls = new List<(EnvironmentDefinition Env, IServiceHealthProvider Provider, IReadOnlyList<CloudScope> Scopes)>();
+        var calls = new List<(EnvironmentDefinition? Env, IServiceHealthProvider Provider, IReadOnlyList<CloudScope> Scopes)>();
+        var asked = _providers.Where(p => provider is null || string.Equals(p.Provider, provider, StringComparison.OrdinalIgnoreCase)).ToList();
+        calls.AddRange(asked.Where(p => !p.NeedsScopes).Select(p => ((EnvironmentDefinition?)null, p, (IReadOnlyList<CloudScope>)[])));
         foreach (var env in environments)
         {
-            foreach (var p in _providers.Where(p => provider is null || string.Equals(p.Provider, provider, StringComparison.OrdinalIgnoreCase)))
+            foreach (var p in asked.Where(p => p.NeedsScopes))
             {
                 var scopes = env.ScopesFor(p.Provider);
                 if (scopes.Count > 0)
@@ -64,11 +66,11 @@ public sealed class ServiceHealthService(IEnumerable<IServiceHealthProvider> pro
         {
             if (r.Error is { } error)
             {
-                blindSpots.Add(new BlindSpot(r.Call.Provider.SourceName, $"{r.Call.Env.Name} health", error.Summary, error));
+                blindSpots.Add(new BlindSpot(r.Call.Provider.SourceName, r.Call.Env is { } env ? $"{env.Name} health" : "public status", error.Summary, error));
                 continue;
             }
-            events.AddRange(r.Events!.Value.Select(e => e with { EnvironmentName = r.Call.Env.Name }));
-            resources.AddRange(r.Resources!.Value.Select(x => x with { EnvironmentName = r.Call.Env.Name }));
+            events.AddRange(r.Events!.Value.Select(e => e with { EnvironmentName = r.Call.Env?.Name }));
+            resources.AddRange(r.Resources!.Value.Select(x => x with { EnvironmentName = r.Call.Env?.Name }));
             blindSpots.AddRange(r.Events.BlindSpots.Concat(r.Resources.BlindSpots));
         }
 
@@ -93,7 +95,7 @@ public sealed class ServiceHealthService(IEnumerable<IServiceHealthProvider> pro
         var list = same.ToList();
         return list[0] with
         {
-            EnvironmentName = string.Join(", ", list.Select(e => e.EnvironmentName).Distinct()),
+            EnvironmentName = string.Join(", ", list.Select(e => e.EnvironmentName).OfType<string>().Distinct()) is { Length: > 0 } names ? names : null,
             Subscriptions = list.SelectMany(e => e.Subscriptions).Distinct().ToList(),
         };
     }
@@ -119,7 +121,7 @@ public static class HealthRules
         {
             var (severity, title) = e.Kind switch
             {
-                HealthEventKind.ServiceIssue => (Severity.Error, $"Service issue: {e.Title}"),
+                HealthEventKind.ServiceIssue => (e.Severity ?? Severity.Error, $"Service issue: {e.Title}"),
                 HealthEventKind.SecurityAdvisory => (Severity.Warning, $"Security advisory: {e.Title}"),
                 HealthEventKind.PlannedMaintenance when e.Start is { } start && start - now <= MaintenanceWarning =>
                     (Severity.Info, InProgress(e, now) ? $"Maintenance in progress: {e.Title}" : $"Maintenance soon: {e.Title}"),
@@ -142,6 +144,7 @@ public static class HealthRules
                         ? "This one is on the provider's side, not yours: it's reported by the provider for services and regions you use."
                         : "The provider has announced this for services and regions you use.",
                     ["Read the provider's updates on the status page.", "Check whether the affected services and regions match what's failing."]),
+                Evidence = e.Link is { } link ? [new EvidenceLink("The provider's status page", link)] : [],
             });
         }
 
@@ -158,8 +161,10 @@ public static class HealthRules
                     r.Reason is { Length: > 0 } reason
                         ? $"The provider's health check for this resource says it's {r.State.ToLowerInvariant()} ({reason})."
                         : $"The provider's health check for this resource says it's {r.State.ToLowerInvariant()}.",
-                    ["\"Platform initiated\" means the provider's side; \"User initiated\" means a change made by someone with access.",
-                     "Check for an active service issue in the same region."]),
+                    r.Reason is { Length: > 0 }
+                        ? ["\"Platform initiated\" means the provider's side; \"User initiated\" means a change made by someone with access.",
+                           "Check for an active service issue in the same region."]
+                        : ["Check for an active service issue in the same region."]),
             });
         }
         return findings;

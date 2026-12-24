@@ -10,15 +10,15 @@ else
     var now = Time.GetUtcNow();
     var issues = health.Events.Where(e => e.Active && e.Kind == HealthEventKind.ServiceIssue).ToList();
     var maintenance = HealthRules.UpcomingMaintenance(health.Events, now);
-    var unavailable = health.Resources.Count(r => r.State == "Unavailable");
-    @if (issues.Count == 0 && maintenance.Count == 0 && unavailable == 0)
+    var unavailable = health.Resources.Where(r => r.State == "Unavailable").GroupBy(r => r.Provider).ToList();
+    @if (issues.Count == 0 && maintenance.Count == 0 && unavailable.Count == 0)
     {
         <p class="od-good">No service issues, maintenance or unavailable resources.</p>
     }
     <ul class="od-list">
-        @foreach (var e in issues.Take(4))
+        @foreach (var e in issues.OrderByDescending(e => e.Severity ?? Severity.Error).Take(4))
         {
-            <li><SeverityBadge Severity="Severity.Error" /> <a href="@($"{e.Provider}/status")">@e.Title</a></li>
+            <li><SeverityBadge Severity="@(e.Severity ?? Severity.Error)" /> <a href="@($"{e.Provider}/status")">@e.Title</a></li>
         }
         @foreach (var m in maintenance.Take(4))
         {
@@ -27,9 +27,9 @@ else
                 <a href="@($"{m.Provider}/status")">@m.Title</a>
             </li>
         }
-        @if (unavailable > 0)
+        @foreach (var down in unavailable)
         {
-            <li><SeverityBadge Severity="Severity.Error" /> <a href="azure/status">@unavailable unavailable resource(s)</a></li>
+            <li><SeverityBadge Severity="Severity.Error" /> <a href="@($"{down.Key}/status")">@down.Count() unavailable resource(s)</a></li>
         }
     </ul>
     <p class="od-muted od-small">Read @TimeText.Ago(health.At, now)</p>

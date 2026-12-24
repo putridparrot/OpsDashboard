@@ -22,6 +22,7 @@
     <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Data\OpsDashboard.Plugins.Data.csproj" />
     <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Environments\OpsDashboard.Plugins.Environments.csproj" />
     <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Health\OpsDashboard.Plugins.Health.csproj" />
+    <ProjectReference Include="..\..\src\Plugins\OpsDashboard.Plugins.Cloudflare\OpsDashboard.Plugins.Cloudflare.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,264 @@
+@page "/cloudflare/status"
+@implements IDisposable
+@inject PageCache Cache
+@inject SettingsService Settings
+@inject CloudflareStatusClient Client
+@inject ExplanationEngine Explanations
+@inject TimeProvider Time
+
+<PageHeader Title="Cloudflare status" Description="Incidents, maintenance, and the state of Cloudflare's services and data centres.">
+    <Actions>
+        <FluentButton IconStart="@(new Icons.Regular.Size16.Settings())" Disabled="@(!_data.HasValue)" OnClick="() => _followOpen = true">What I follow</FluentButton>
+        <PinToOverview Type="@CloudflareCards.Status" Title="Cloudflare status" />
+    </Actions>
+    <WhatItShows>
+        <p>What Cloudflare publishes about itself: open incidents with its updates, maintenance, and whether each service and data
+            centre is working. It isn't about your own account or sites.</p>
+        <p>Choose <b>What I follow</b> to say which services and data centres matter to you. To begin with that's every service and
+            no data centres. What you follow raises findings and shows on the Overview and the Timeline.</p>
+    </WhatItShows>
+    <HowItWorks>
+        <p>Read from Cloudflare's public status page, with no account or sign-in, by the background "Provider health" check every 10
+            minutes and when you refresh. Severity is Cloudflare's own: critical, major (error), minor (warning) or none (info).</p>
+        <p>A data centre with a partial outage often doesn't affect you: Cloudflare sends its traffic to another one nearby.</p>
+        <p>Cloudflare lists only its latest 50 incidents and 50 maintenance windows, so older resolved ones aren't here.</p>
+    </HowItWorks>
+    <SeeItYourself>
+        <CommandBlock Command="@($"curl {CloudflareStatusClient.Api}summary.json")" />
+        <CommandBlock Command="@($"curl {CloudflareStatusClient.Api}incidents.json")" />
+        <p><ExternalLink Url="@CloudflareStatusClient.Site">Cloudflare's status page</ExternalLink></p>
+    </SeeItYourself>
+</PageHeader>
+
+<RefreshBar Data="_data" PageKey="cloudflare-status" OnRefresh="() => RefreshAsync(true)" />
+<BlindSpotList Items="_data.BlindSpots" />
+
+@if (_data.Value is { } status)
+{
+    var follow = Settings.Plugin<CloudflareSettings>(CloudflarePlugin.PluginId);
+    var issues = status.Incidents.Where(i => i is { Active: true, IsMaintenance: false }).OrderByDescending(i => i.Severity).ToList();
+    var maintenance = status.Incidents.Where(i => i is { Active: true, IsMaintenance: true }).OrderBy(i => i.Start).ToList();
+    var myIssues = issues.Where(follow.Follows).ToList();
+    var myMaintenance = maintenance.Where(follow.Follows).ToList();
+    var services = status.Services.Where(c => c.State != ComponentState.Operational).OrderByDescending(c => c.State).ToList();
+    var troubled = status.DataCentres.Count(c => c.InTrouble);
+    var resolved = status.Incidents.Where(i => i is { Active: false, IsMaintenance: false } && follow.Follows(i)).ToList();
+
+    <p>Cloudflare says: <b>@status.Description</b></p>
+
+    <section class="od-tiles" aria-label="Summary">
+        @Tile("Incidents affecting what you follow", myIssues.Count, myIssues.Any(i => i.Severity >= Severity.Error) ? "error" : "warning")
+        @Tile("Maintenance on what you follow", myMaintenance.Count, "info")
+        @Tile("Services with a problem", services.Count(c => c.InTrouble), "warning")
+        @Tile("Data centres with a problem", troubled, "info")
+    </section>
+
+    <section>
+        <h2>Open incidents</h2>
+        @if (myIssues.Count == 0)
+        {
+            <p class="od-muted">None affect what you follow.</p>
+        }
+        @Table(myIssues)
+        @Elsewhere(issues.Except(myIssues).ToList(), "open incidents elsewhere")
+    </section>
+
+    <section>
+        <h2>Maintenance</h2>
+        @if (myMaintenance.Count == 0)
+        {
+            <p class="od-muted">None planned for what you follow.</p>
+        }
+        @Table(myMaintenance)
+        @Elsewhere(maintenance.Except(myMaintenance).ToList(), "maintenance windows elsewhere")
+    </section>
+
+    <section>
+        <h2>Services</h2>
+        @if (services.Count == 0)
+        {
+            <p class="od-good">All @status.Services.Count() services are operational.</p>
+        }
+        else
+        {
+            <table class="od-table">
+                <thead><tr><th>Service</th><th>State</th></tr></thead>
+                <tbody>
+                    @foreach (var c in services)
+                    {
+                        <tr><td>@c.Name</td><td class="@Style(c.State)">@CloudflareStatusRules.Label(c.State)</td></tr>
+                    }
+                </tbody>
+            </table>
+            <p class="od-muted od-small">The other @(status.Services.Count() - services.Count) are operational.</p>
+        }
+    </section>
+
+    <section>
+        <h2>Data centres</h2>
+        <table class="od-table">
+            <thead><tr><th>Region</th><th>Working</th><th>In maintenance</th><th>With a problem</th></tr></thead>
+            <tbody>
+                @foreach (var region in status.Regions)
+                {
+                    var all = status.DataCentres.Where(c => c.GroupId == region.Id).ToList();
+                    var affected = all.Where(c => c.State != ComponentState.Operational).OrderByDescending(follow.Follows).ThenByDescending(c => c.State).ToList();
+                    <tr>
+                        <td>
+                            @if (affected.Count == 0)
+                            {
+                                @region.Name
+                            }
+                            else
+                            {
+                                <details>
+                                    <summary>@region.Name</summary>
+                                    <ul class="od-list od-small">
+                                        @foreach (var c in affected)
+                                        {
+                                            <li>@c.Name: <span class="@Style(c.State)">@CloudflareStatusRules.Label(c.State)</span> @if (follow.Follows(c)) { <span class="od-tag">followed</span> }</li>
+                                        }
+                                    </ul>
+                                </details>
+                            }
+                        </td>
+                        <td>@all.Count(c => c.State == ComponentState.Operational) of @all.Count</td>
+                        <td>@all.Count(c => c.State == ComponentState.Maintenance)</td>
+                        <td>@all.Count(c => c.InTrouble)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </section>
+
+    <section>
+        <h2>Recently resolved</h2>
+        @if (resolved.Count == 0)
+        {
+            <p class="od-muted">Nothing that affected what you follow.</p>
+        }
+        @Table(resolved.Take(10).ToList())
+        @Elsewhere(resolved.Skip(10).ToList(), "older")
+    </section>
+
+    <Flyout @bind-Open="_followOpen" Title="What I follow">
+        <FollowPanel Status="status" />
+    </Flyout>
+}
+
+<Flyout @bind-Open="_detailOpen" Title="@(_detail?.Name ?? "")">
+    @if (_detail is { } i)
+    {
+        <dl class="od-facts">
+            <dt>State</dt><dd>@i.Status.Replace('_', ' ')</dd>
+            <dt>Impact</dt><dd>@i.Impact</dd>
+            <dt>When</dt><dd>@When(i)</dd>
+            <dt>Services</dt><dd>@(i.Services.Any() ? string.Join(", ", i.Services) : "none named")</dd>
+            <dt>Data centres</dt><dd>@(i.DataCentres.Any() ? string.Join(", ", i.DataCentres) : "none named")</dd>
+        </dl>
+        <section>
+            <h3>What Cloudflare says</h3>
+            @foreach (var u in i.Updates)
+            {
+                <p class="od-prewrap"><b>@u.Status</b> <span class="od-muted od-small">@u.At.ToLocalTime().ToString("g")</span><br />@u.Text</p>
+            }
+        </section>
+        <p><ExternalLink Url="@i.Link">Open on Cloudflare's status page</ExternalLink></p>
+    }
+</Flyout>
+
+@code {
+    [SupplyParameterFromQuery(Name = "incident")] public string? IncidentParameter { get; set; }
+
+    private PageData<CloudflareStatus> _data = new();
+    private readonly CancellationTokenSource _leaving = new();
+    private CloudflareIncident? _detail;
+    private bool _detailOpen;
+    private bool _followOpen;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Settings.Changed += OnSettingsChanged;
+        _data = Cache.Get<CloudflareStatus>("cloudflare-status");
+        if (!_data.HasValue)
+            await RefreshAsync(false);
+        if (IncidentParameter is { Length: > 0 } id && _data.Value?.Incidents.FirstOrDefault(i => i.Id == id) is { } linked)
+            Open(linked);
+    }
+
+    private Task RefreshAsync(bool force) => _data.RefreshAsync(
+        async ct =>
+        {
+            var status = await Client.GetAsync(ct, force);
+            return new PageLoad<CloudflareStatus>(status, status.BlindSpots);
+        },
+        ex => Explanations.Explain(ex, "Reading Cloudflare's status page"),
+        Time,
+        _leaving.Token);
+
+    private void Open(CloudflareIncident i) => (_detail, _detailOpen) = (i, true);
+
+    private static string Style(ComponentState state) => state switch
+    {
+        ComponentState.MajorOutage or ComponentState.PartialOutage => "od-bad",
+        ComponentState.Degraded => "od-warn",
+        _ => "od-muted",
+    };
+
+    private static string When(CloudflareIncident i) =>
+        i.Start is { } start ? $"{start.ToLocalTime():g} → {i.End?.ToLocalTime().ToString("g") ?? "ongoing"}" : "";
+
+    private RenderFragment Tile(string label, int count, string severity) =>
+        @<div class="od-tile od-tile-@severity @(count == 0 ? "zero" : "")">
+            <span class="od-tile-count">@count</span>
+            <span class="od-tile-label">@label</span>
+        </div>;
+
+    private RenderFragment Elsewhere(IReadOnlyList<CloudflareIncident> items, string what) =>
+        @<text>
+            @if (items.Count > 0)
+            {
+                <details>
+                    <summary>@items.Count @what</summary>
+                    @Table(items)
+                </details>
+            }
+        </text>;
+
+    private RenderFragment Table(IReadOnlyList<CloudflareIncident> items) =>
+        @<text>
+            @if (items.Count > 0)
+            {
+                <table class="od-table">
+                    <thead><tr><th>Event</th><th>Affects</th><th>When</th><th>Updated</th></tr></thead>
+                    <tbody>
+                        @foreach (var i in items)
+                        {
+                            var affects = i.Components.Select(c => c.Name).ToList();
+                            <tr class="od-clickable" @onclick="() => Open(i)">
+                                <td>
+                                    @if (!i.IsMaintenance)
+                                    {
+                                        <SeverityBadge Severity="@i.Severity" />
+                                    }
+                                    <button type="button" class="od-link" style="@(i.IsMaintenance ? null : "margin-left: 6px;")">@i.Name</button> <span class="od-muted od-small">@i.Status.Replace('_', ' ')</span>
+                                </td>
+                                <td class="od-small">@string.Join(", ", affects.Take(4))@(affects.Count > 4 ? "…" : "")</td>
+                                <td class="od-small">@When(i)</td>
+                                <td class="od-muted">@(i.Updated is { } u ? TimeText.Ago(u, Time.GetUtcNow()) : "")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </text>;
+
+    private void OnSettingsChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Settings.Changed -= OnSettingsChanged;
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+}

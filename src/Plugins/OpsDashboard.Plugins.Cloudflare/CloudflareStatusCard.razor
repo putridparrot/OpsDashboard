@@ -1,0 +1,41 @@
+@inject CloudflareStatusClient Client
+@inject SettingsService Settings
+@inject TimeProvider Time
+
+@if (Client.Latest is not { } status)
+{
+    <p class="od-muted">Not read yet.</p>
+}
+else
+{
+    var now = Time.GetUtcNow();
+    var follow = Settings.Plugin<CloudflareSettings>(CloudflarePlugin.PluginId);
+    var mine = status.Incidents.Where(i => i.Active && follow.Follows(i)).ToList();
+    var issues = mine.Where(i => !i.IsMaintenance).OrderByDescending(i => i.Severity).ToList();
+    var maintenance = mine.Where(i => i.IsMaintenance).OrderBy(i => i.Start).ToList();
+    var other = CloudflareStatusRules.Unexplained(status, follow);
+    <p>Overall: <b>@status.Description</b></p>
+    @if (issues.Count == 0 && maintenance.Count == 0 && other.Count == 0)
+    {
+        <p class="od-good">Nothing open that affects what you follow.</p>
+    }
+    <ul class="od-list">
+        @foreach (var i in issues.Take(4))
+        {
+            <li><SeverityBadge Severity="@i.Severity" /> <a href="@($"cloudflare/status?incident={i.Id}")">@i.Name</a></li>
+        }
+        @foreach (var c in other.OrderByDescending(c => c.State).Take(4))
+        {
+            <li><SeverityBadge Severity="@(c.State == ComponentState.MajorOutage ? Severity.Error : Severity.Warning)" /> @c.Name: @CloudflareStatusRules.Label(c.State)</li>
+        }
+        @foreach (var m in maintenance.Take(3))
+        {
+            <li><span class="od-tag">@(m.Start <= now ? "in progress" : m.Start?.ToLocalTime().ToString("ddd d MMM HH:mm"))</span> <a href="@($"cloudflare/status?incident={m.Id}")">@m.Name</a></li>
+        }
+    </ul>
+    <p class="od-muted od-small">Read @TimeText.Ago(status.At, now)</p>
+}
+
+@code {
+    [Parameter] public string? Key { get; set; }
+}

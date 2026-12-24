@@ -49,13 +49,14 @@ public sealed class ProviderHealthChangeFeed(ServiceHealthService health) : ICha
             .Where(e => (e.Start ?? e.LastUpdated) is { } at && at >= from && at <= to)
             .Select(e => new ChangeEvent((e.Start ?? e.LastUpdated)!.Value, ChangeKind.ProviderHealth, Title(e), Name)
             {
-                Severity = e.Kind switch { HealthEventKind.ServiceIssue => Severity.Error, HealthEventKind.SecurityAdvisory => Severity.Warning, _ => Severity.Info },
+                Severity = e.Severity ?? e.Kind switch { HealthEventKind.ServiceIssue => Severity.Error, HealthEventKind.SecurityAdvisory => Severity.Warning, _ => Severity.Info },
                 Detail = string.Join("; ", new[]
                 {
                     e.Services.Count > 0 ? string.Join(", ", e.Services) : null,
                     e.Regions.Count > 0 ? string.Join(", ", e.Regions) : null,
                     e.Active ? "still active" : "resolved",
                 }.OfType<string>()),
+                Link = e.Link,
                 Href = $"{e.Provider}/status",
             })
             .ToList();
