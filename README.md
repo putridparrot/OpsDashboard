@@ -449,3 +449,7 @@ The **Search and files** pages (`OpsDashboard.Plugins.Data`) read what's inside 
 
 Roles: Reader on the search service for indexes and indexers, **Search Index Data Reader** to search documents, and **Storage Blob Data
 Reader** for files. Owner and Contributor don't include reading files. A firewall or private endpoint can still refuse you.
+
+## Licence
+
+[MIT](LICENSE)
