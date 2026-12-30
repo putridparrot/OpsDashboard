@@ -24,6 +24,8 @@ mono_crash.*
 [Dd]ebugPublic/
 [Rr]elease/
 [Rr]eleases/
+# ...but this one is source code
+!/src/OpsDashboard.Core/Releases/
 x64/
 x86/
 [Ww][Ii][Nn]32/
