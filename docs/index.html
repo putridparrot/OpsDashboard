@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ops Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A read-only desktop dashboard for the engineer who looks after services in the cloud. It shows what's wrong, the likely cause and what changed, in plain English.">
+<meta property="og:title" content="Ops Dashboard">
+<meta property="og:description" content="See what's wrong in your cloud, and why. A read-only desktop dashboard for Azure and Kubernetes.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://putridparrot.github.io/OpsDashboard/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#fff,#16191d);--ink:light-dark(#1b1f24,#f1f3f5);--muted:light-dark(#555d66,#a9b2bc);
+  --line:light-dark(#d5d9de,#3a4048);--panel:light-dark(#f3f4f6,#20242a);--link:light-dark(#0f5fa8,#7dbcff);
+  --blue:light-dark(#0f5fa8,#0c4377);
+  --good:light-dark(#107c10,#54b054);--warn:light-dark(#b34708,#f7a86b);--bad:light-dark(#c50f1f,#f1707b)}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(36px,5.4vw,60px);font-weight:650;letter-spacing:-.02em}
+h2{font-size:clamp(28px,3.6vw,40px);font-weight:650;letter-spacing:-.015em}
+h3{font-size:20px;font-weight:650}
+p{margin:0;max-width:66ch}
+a{color:var(--link)}
+code,pre{font-family:"Cascadia Code",Consolas,ui-monospace,Menlo,monospace;font-size:14px}
+:focus-visible{outline:3px solid var(--link);outline-offset:2px}
+.wrap{max-width:1180px;margin-inline:auto}
+.band{padding:clamp(48px,7vw,96px) max(5vw,16px)}
+
+/* Opening: a blue field with the app standing on its edge */
+.hero{background:linear-gradient(var(--blue) 0 calc(100% - 150px),var(--bg) calc(100% - 150px));color:#fff;padding:0 max(5vw,16px)}
+.hero :focus-visible{outline-color:#fff}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px;padding-block:14px}
+nav a{color:#fff;text-decoration:none;padding:10px 0}
+nav a:hover{text-decoration:underline}
+nav .home{display:flex;align-items:center;gap:10px;font-weight:650;margin-right:auto}
+.intro{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:20px 48px;align-items:end;padding:clamp(28px,5vw,64px) 0 clamp(28px,4vw,48px)}
+.intro p{font-size:19px;color:#e8f1fa}
+.go{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}
+.go a{min-height:46px;display:inline-flex;align-items:center;padding:0 20px;border-radius:6px;font-weight:600;text-decoration:none;color:#fff;border:1px solid #ffffff8c}
+.go a:first-child{background:#fff;color:#0c4377;border-color:#fff}
+.go a:hover{text-decoration:underline}
+
+.app{color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 18px 44px #0003}
+.bar{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);font-size:14px}
+.bar b{margin-right:auto}
+.bar span{color:var(--muted)}
+.body{display:grid;grid-template-columns:minmax(0,1fr) 350px}
+.map{overflow-x:auto;background:var(--panel)}
+.map svg{display:block;width:100%;min-width:640px;height:auto}
+.map text{fill:var(--ink);font-size:13px;font-weight:600}
+.map .st{font-size:11.5px;font-weight:400;fill:var(--muted)}
+.healthy{--h:var(--good)}.degraded{--h:var(--warn)}.failing{--h:var(--bad)}
+.edge{fill:none;stroke:var(--h);stroke-linecap:round;opacity:.75}
+.node{cursor:pointer;outline:none}
+.node .box{fill:var(--bg);stroke:var(--line)}
+.node .strip{fill:var(--h)}
+.node:hover .box,.node:focus-visible .box{stroke:var(--link);stroke-width:2}
+.node[aria-pressed=true] .box{stroke:var(--link);stroke-width:2.5}
+.why{padding:20px;border-left:1px solid var(--line);font-size:15px;display:flex;flex-direction:column;gap:12px;min-height:430px}
+.why h2{font-size:21px;letter-spacing:0}
+.why h3{font-size:14px;margin-bottom:2px}
+.pill{align-self:flex-start;background:var(--h);color:light-dark(#fff,#16191d);font-size:13px;font-weight:600;border-radius:12px;padding:2px 11px}
+.why pre{margin:4px 0 0;padding:10px;background:var(--panel);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+.note{font-size:14px;color:var(--muted);padding-top:12px}
+
+/* One incident, in order */
+.story{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));list-style:none;padding:0;margin:40px 0 0}
+.story li{border-top:4px solid var(--h,var(--line));padding:18px 24px 0 0;position:relative}
+.story li::before{content:"";position:absolute;top:-11px;left:0;width:18px;height:18px;border-radius:50%;background:var(--h,var(--muted));border:4px solid var(--bg)}
+.story time{display:block;font-size:26px;font-weight:650;font-variant-numeric:tabular-nums}
+.story p{font-size:16px;color:var(--muted);margin-top:4px}
+.lead{color:var(--muted);margin-top:14px;font-size:18px}
+
+.asks{background:var(--panel)}
+.ask{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:16px 48px;padding:32px 0;border-top:1px solid var(--line)}
+.ask:first-of-type{margin-top:40px}
+.ask>h3{font-size:25px}
+.ask dl{margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 32px}
+dt{font-weight:650}
+dd{margin:2px 0 0;color:var(--muted);font-size:16px}
+
+.trust{background:var(--blue);color:#fff}
+.trust .lead,.trust dd{color:#dcebf8}
+.trust dl{margin:40px 0 0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px 56px}
+.trust dt{font-size:22px;line-height:1.25}
+
+table{width:100%;border-collapse:collapse;margin-top:32px}
+th,td{text-align:left;vertical-align:top;padding:16px 16px 16px 0;border-bottom:1px solid var(--line)}
+tbody th{width:24%;font-size:20px;font-weight:650}
+td:last-child{color:var(--muted)}
+thead th{font-size:14px;color:var(--muted);font-weight:600;padding-block:8px}
+
+.start{background:var(--panel)}
+.steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px 48px;margin-top:36px}
+.cmd{margin-top:12px}
+.cmd pre{margin:0;padding:16px 18px;background:var(--bg);border:1px solid var(--line);border-radius:8px;overflow-x:auto;line-height:1.7}
+.cmd button{margin-top:8px;min-height:44px;padding:0 18px;font-size:15px;font-weight:600;font-family:inherit;color:var(--link);background:var(--bg);border:1px solid var(--line);border-radius:6px;cursor:pointer}
+.steps p{color:var(--muted);margin-top:8px}
+footer{padding:28px max(5vw,16px);font-size:15px;color:var(--muted)}
+footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px}
+footer span{margin-right:auto}
+
+@media(max-width:900px){
+  .intro,.body,.ask,.steps{grid-template-columns:minmax(0,1fr)}
+  .why{border-left:0;border-top:1px solid var(--line);min-height:0}
+  .story{grid-template-columns:minmax(0,1fr);margin-left:8px}
+  .story li{border-top:0;border-left:4px solid var(--h,var(--line));padding:0 0 28px 24px}
+  .story li::before{top:4px;left:-11px}
+}
+@media(max-width:600px){
+  .ask dl,.trust dl{grid-template-columns:minmax(0,1fr)}
+  nav{column-gap:15px}nav a:not(.home){font-size:14px}nav .home{width:100%}
+  thead{display:none}tr{display:block;padding-block:14px;border-bottom:1px solid var(--line)}
+  tbody th,td{display:block;width:auto;border:0;padding:2px 0}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<header class="hero"><div class="wrap">
+  <nav aria-label="Main">
+    <a class="home" href="#top" id="top"><img src="favicon.svg" width="28" height="28" alt="">Ops Dashboard</a>
+    <a href="#features">Features</a><a href="#access">Access</a><a href="#clouds">Clouds</a><a href="#start">Get started</a>
+    <a href="https://github.com/putridparrot/OpsDashboard">GitHub</a>
+  </nav>
+  <div class="intro">
+    <h1>See what's wrong in your cloud, and why</h1>
+    <div>
+      <p>A read-only desktop dashboard for the engineer who looks after services on Azure and Kubernetes. Each problem comes with its likely cause, in plain English.</p>
+      <div class="go"><a href="#start">Get started</a><a href="https://github.com/putridparrot/OpsDashboard">View the source</a></div>
+    </div>
+  </div>
+
+  <div class="app">
+    <div class="bar"><b>Services</b><span>prod</span><span>Last hour, compared with the hour before</span></div>
+    <div class="body">
+      <div class="map" tabindex="0" role="region" aria-label="Services map, scrolls sideways on small screens">
+        <svg id="map" viewBox="0 0 800 440" role="group" aria-label="Map of a made-up shop's services"></svg>
+      </div>
+      <div class="why failing" id="why" aria-live="polite">
+        <span class="pill">Failing</span>
+        <h2>payments-api</h2>
+        <p>12% of requests are failing. An hour ago it was 0.1%.</p>
+        <div><h3>Why?</h3><p>The database refused the sign-in (SQL error 18456). It began six minutes after version 2.4.1 went out.</p></div>
+        <div><h3>What to check</h3><p>Compare the connection settings in 2.4.1 with the version before.</p></div>
+        <div><h3>See it yourself</h3><pre>kubectl logs deploy/payments-api -n shop --since=1h</pre></div>
+      </div>
+    </div>
+  </div>
+  <p class="note">An illustration of the services map, with a made-up shop. Select a service to see what the app would tell you.</p>
+</div></header>
+
+<main>
+<section class="band"><div class="wrap">
+  <h2>From alert to cause, in order</h2>
+  <p class="lead">When something breaks, the app looks back for what changed before the first sign of trouble. Here is the same made-up incident on the timeline.</p>
+  <ol class="story">
+    <li><time>09:12</time><h3>A release</h3><p>payments-api goes from 2.4.0 to 2.4.1.</p></li>
+    <li class="degraded"><time>09:18</time><h3>First sign of trouble</h3><p>A new exception appears: login failed for the payments database.</p></li>
+    <li class="failing"><time>09:20</time><h3>A finding opens</h3><p>You get a notification, with the 09:12 release listed under "What changed?"</p></li>
+    <li class="healthy"><time>09:41</time><h3>It clears</h3><p>You roll back. Version 2.4.0 takes over, and the release finding closes by itself.</p></li>
+  </ol>
+</div></section>
+
+<section class="band asks" id="features"><div class="wrap">
+  <h2>Four questions it answers</h2>
+  <div class="ask"><h3>What's wrong right now?</h3><dl>
+    <div><dt>Findings</dt><dd>Background checks keep one tidy list. Repeats are merged, and problems that stop are cleared.</dd></div>
+    <div><dt>Services map</dt><dd>Every service, the calls between them and the health of each, from Application Insights.</dd></div>
+    <div><dt>Kubernetes</dt><dd>Crash loops, out-of-memory kills, stuck rollouts and broken routes explained, with live logs across clusters.</dd></div>
+    <div><dt>Issues and slowdowns</dt><dd>Exceptions grouped by problem, and calls slower than their own 7-day normal.</dd></div>
+  </dl></div>
+  <div class="ask"><h3>What changed?</h3><dl>
+    <div><dt>Timeline</dt><dd>Releases, rollouts, configuration edits, alerts and outages in one place.</dd></div>
+    <div><dt>Releases</dt><dd>What runs where, and whether the new version made failures or response times worse.</dd></div>
+    <div><dt>Snapshots and cost</dt><dd>Compare an environment with how it was, and spot a resource group whose daily cost jumped.</dd></div>
+    <div><dt>Daily digest</dt><dd>What happened since yesterday, ready to copy or post to Teams.</dd></div>
+  </dl></div>
+  <div class="ask"><h3>Is it me, or the cloud?</h3><dl>
+    <div><dt>Azure status</dt><dd>Service issues, maintenance and advisories that affect your own subscriptions.</dd></div>
+    <div><dt>Public status</dt><dd>AWS, Google Cloud and Cloudflare, for the regions and services you follow. No account needed.</dd></div>
+  </dl></div>
+  <div class="ask"><h3>What will break next?</h3><dl>
+    <div><dt>Expiring soon</dt><dd>Secrets, certificates and app registrations, flagged 30 days ahead.</dd></div>
+    <div><dt>Queues and jobs</dt><dd>Dead letters, growing backlogs, and jobs that failed or quietly stopped running.</dd></div>
+    <div><dt>Signals</dt><dd>Numbers tracked over time, with an estimate of when each will reach its limit.</dd></div>
+    <div><dt>Blind spots</dt><dd>If something couldn't be checked, the app says so. No data is never shown as "all fine".</dd></div>
+  </dl></div>
+</div></section>
+
+<section class="band trust" id="access"><div class="wrap">
+  <h2>It looks, and doesn't touch</h2>
+  <p class="lead">The app never restarts, edits or deletes anything in the systems it watches.</p>
+  <dl>
+    <div><dt>Your own sign-in</dt><dd>It uses the Azure CLI login you already have, so there are no service principals to set up.</dd></div>
+    <div><dt>Read roles only</dt><dd>Reader covers most of it. A few pages, such as file browsing, need an extra read role, and tell you which.</dd></div>
+    <div><dt>Secrets stay secret</dt><dd>Key Vault is read for names and dates, never values. Anything that looks like a secret is hidden before a snapshot is saved.</dd></div>
+    <div><dt>Kept on your machine</dt><dd>Settings, findings and history live in a local database. Posting the digest to Teams is optional, and off until you turn it on.</dd></div>
+  </dl>
+</div></section>
+
+<section class="band" id="clouds"><div class="wrap">
+  <h2>What works today</h2>
+  <p class="lead">Azure comes first. Each cloud is a plugin, so the others can catch up without changing the core.</p>
+  <table>
+    <thead><tr><th scope="col">Platform</th><th scope="col">What you get</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Azure</th><td>Everything on this page, across your subscriptions and resource groups.</td></tr>
+      <tr><th scope="row">Kubernetes</th><td>AKS clusters that use Entra ID, plus any cluster in your kubeconfig, including EKS and GKE.</td></tr>
+      <tr><th scope="row">AWS</th><td>Public service status. Accounts and resources are planned.</td></tr>
+      <tr><th scope="row">Google Cloud</th><td>Public service status. Projects and resources are planned.</td></tr>
+      <tr><th scope="row">Cloudflare</th><td>Public service status, with incidents, maintenance and data centres.</td></tr>
+    </tbody>
+  </table>
+</div></section>
+
+<section class="band start" id="start"><div class="wrap">
+  <h2>Get started</h2>
+  <p class="lead">There's no installer yet, so you run it from source. You need the <a href="https://dotnet.microsoft.com/download/dotnet/10.0">.NET 10 SDK</a> and the <a href="https://learn.microsoft.com/cli/azure/install-azure-cli">Azure CLI</a>.</p>
+  <div class="steps">
+    <div><h3>Windows</h3>
+      <div class="cmd"><pre>git clone https://github.com/putridparrot/OpsDashboard.git
+cd OpsDashboard
+az login
+dotnet run --project src/OpsDashboard.Desktop.Windows</pre><button type="button">Copy</button></div>
+      <p>Can stay in the tray and notify you when a serious problem opens.</p></div>
+    <div><h3>macOS and Linux</h3>
+      <div class="cmd"><pre>git clone https://github.com/putridparrot/OpsDashboard.git
+cd OpsDashboard
+az login
+dotnet run --project src/OpsDashboard.Desktop.CrossPlatform</pre><button type="button">Copy</button></div>
+      <p>The same app in its own window, without the tray icon.</p></div>
+    <div><h3>Then add an environment</h3><p>In Settings, name an environment and pick the subscriptions, resource groups or Kubernetes contexts it covers. The checks start from there.</p></div>
+    <div><h3>Or write a plugin</h3><p>Pages, checks and cloud providers are all plugins, found at start-up. The <a href="https://github.com/putridparrot/OpsDashboard#writing-a-plugin">README</a> shows how to add one.</p></div>
+  </div>
+</div></section>
+</main>
+
+<footer><div class="wrap"><span>Ops Dashboard</span><a href="https://github.com/putridparrot/OpsDashboard">Source</a><a href="https://github.com/putridparrot/OpsDashboard/blob/main/LICENSE">MIT licence</a><a href="https://github.com/putridparrot/OpsDashboard/issues">Report a problem</a></div></footer>
+
+<script>
+{
+  // The made-up shop. Text for each service: summary, why, what to check, command.
+  const nodes = [
+    ['storefront', 20, 190, 'healthy', '1,240 requests, 0.2% failing', 'Working normally. Some checkouts are failing further down the line.', 'Failures here are close to the hour before, so nothing is flagged.', 'Follow the orange line to orders-api.', 'kubectl get deploy storefront -n shop'],
+    ['catalog-api', 220, 70, 'healthy', '3,900 requests, 0% failing', 'Working normally, at its usual speed.', 'Nothing to explain: no failures, and response times match the hour before.', 'Nothing needed.', 'kubectl get deploy catalog-api -n shop'],
+    ['orders-api', 220, 300, 'degraded', '620 requests, 4% failing', '4% of requests are failing. An hour ago it was 0.1%.', 'Its own code is fine. The failures are calls to payments-api returning HTTP 500.', 'Start with payments-api. This should recover once that does.', 'kubectl logs deploy/orders-api -n shop --since=1h'],
+    ['payments-api', 420, 230, 'failing', '210 requests, 12% failing', '12% of requests are failing. An hour ago it was 0.1%.', 'The database refused the sign-in (SQL error 18456). It began six minutes after version 2.4.1 went out.', 'Compare the connection settings in 2.4.1 with the version before.', 'kubectl logs deploy/payments-api -n shop --since=1h'],
+    ['shop-redis', 420, 70, 'healthy', 'Cache, 11,200 calls', 'Working normally.', 'Calls are fast and none are failing.', 'Nothing needed.', 'az redis show -n shop-redis -g shop-rg'],
+    ['order-events', 420, 370, 'healthy', 'Service Bus, 590 calls', 'Working normally. No dead-lettered messages.', 'Messages are being picked up as fast as they arrive.', 'Nothing needed.', 'az servicebus queue list --namespace-name shop-bus -g shop-rg'],
+    ['payments-db', 620, 230, 'failing', 'SQL, 25 sign-ins refused', 'The database is up, but is refusing sign-ins from payments-api.', 'SQL error 18456 means the login failed: a wrong user name, password or identity.', 'Check which identity payments-api 2.4.1 signs in with.', 'az sql db show -n payments-db -s shop-sql -g shop-rg'],
+  ];
+  const edges = [[0,1,'healthy',5],[0,2,'degraded',3],[1,4,'healthy',6],[2,3,'failing',3],[2,5,'healthy',3],[3,6,'failing',3]];
+  const W = 160, H = 58, map = document.getElementById('map'), why = document.getElementById('why');
+
+  map.innerHTML = edges.map(([a, b, h, w]) => {
+    const x1 = nodes[a][1] + W, y1 = nodes[a][2] + H / 2, x2 = nodes[b][1], y2 = nodes[b][2] + H / 2, m = (x1 + x2) / 2;
+    return `<path class="edge ${h}" stroke-width="${w}" d="M${x1} ${y1}C${m} ${y1} ${m} ${y2} ${x2} ${y2}"/>`;
+  }).join('') + nodes.map(([name, x, y, h, stats], i) =>
+    `<g class="node ${h}" data-i="${i}" tabindex="0" role="button" aria-pressed="${name === 'payments-api'}" aria-label="${name}, ${h}">
+      <rect class="box" x="${x}" y="${y}" width="${W}" height="${H}" rx="6"/><rect class="strip" x="${x + 1}" y="${y + 8}" width="4" height="${H - 16}" rx="2"/>
+      <text x="${x + 14}" y="${y + 25}">${name}</text><text class="st" x="${x + 14}" y="${y + 43}">${stats}</text></g>`).join('');
+
+  // On a narrow screen, start with the failing service in view
+  map.parentElement.scrollLeft = 300;
+
+  const show = g => {
+    const [name, , , h, , summary, cause, check, command] = nodes[g.dataset.i];
+    for (const n of map.querySelectorAll('.node')) n.setAttribute('aria-pressed', n === g);
+    why.className = 'why ' + h;
+    const [cause_, check_] = why.querySelectorAll(':scope > div p');
+    why.querySelector('.pill').textContent = h[0].toUpperCase() + h.slice(1);
+    why.querySelector('h2').textContent = name;
+    why.querySelector('p').textContent = summary;
+    cause_.textContent = cause;
+    check_.textContent = check;
+    why.querySelector('pre').textContent = command;
+  };
+  map.addEventListener('click', e => { const g = e.target.closest('.node'); if (g) show(g); });
+  map.addEventListener('keydown', e => {
+    const g = e.target.closest('.node');
+    if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); show(g); }
+  });
+
+  for (const b of document.querySelectorAll('.cmd button')) b.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(b.previousElementSibling.textContent); b.textContent = 'Copied'; }
+    catch { getSelection().selectAllChildren(b.previousElementSibling); b.textContent = 'Selected'; }
+    setTimeout(() => b.textContent = 'Copy', 2000);
+  });
+}
+</script>
+</body>
+</html>
