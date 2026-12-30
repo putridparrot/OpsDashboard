@@ -79,12 +79,32 @@ internal static partial class AppInsightsMap
         | top 10 by items desc
         """.Replace("\r", "");
 
-    /// <summary>The host names the service is called on: localhost means someone's own machine.</summary>
+    // The only characters Kubernetes uses in generated names: no vowels, so words like "laptop" don't match.
+    private const string Generated = "[bcdfghjklmnpqrstvwxz2456789]";
+
+    /// <summary>Kubernetes deployment pods and Container Apps replicas, e.g. orders-7d9f8c6b5d-x2kqp or shop--0000012-6c8d9f7b5-x2kqp.</summary>
+    public const string ReplicaPattern = $"^[a-z0-9][-a-z0-9]*-{Generated}{{6,10}}-{Generated}{{5}}$";
+
+    /// <summary>The end of a stateful set, daemon set or job pod's name. Too loose on its own: only for instances named after their service.</summary>
+    public const string PodSuffixPattern = $"-([0-9]+|{Generated}{{5}})$";
+
+    /// <summary>KQL: the instance is a container in a cluster, where requests on localhost are health probes or sidecars.</summary>
+    public const string IsContainer =
+        $"(cloud_RoleInstance matches regex @'{ReplicaPattern}' or (isnotempty(cloud_RoleName) " +
+        $"and cloud_RoleInstance startswith strcat(cloud_RoleName, '-') and cloud_RoleInstance matches regex @'{PodSuffixPattern}'))";
+
+    /// <summary>KQL: the request's <c>host</c> column is localhost or a loopback address.</summary>
+    public const string IsLocalHost = "(host =~ 'localhost' or host startswith '127.' or host in ('::1', '[::1]', '0.0.0.0'))";
+
+    /// <summary>
+    /// The host names the service is called on. Containers' own localhost requests are left out, so localhost here
+    /// means someone's own machine.
+    /// </summary>
     public static string HostsQuery(string role, TimeSpan window) => $"""
         requests
         | where timestamp > ago({Minutes(window)}) and cloud_RoleName == {RoleLiteral(role)}
         | extend host = tostring(parse_url(url).Host)
-        | where isnotempty(host)
+        | where isnotempty(host) and not({IsLocalHost} and {IsContainer})
         | summarize requests = count() by host
         | top 10 by requests desc
         """.Replace("\r", "");

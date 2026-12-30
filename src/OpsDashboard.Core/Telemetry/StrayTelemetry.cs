@@ -5,7 +5,7 @@ namespace OpsDashboard.Core.Telemetry;
 /// <summary>A service name reporting to an environment's App Insights, with how much it sent and from where.</summary>
 public sealed record TelemetryRole(string Name, long Items, string Instances);
 
-/// <summary>Requests a service received on localhost or a loopback address.</summary>
+/// <summary>Requests a service received on localhost or a loopback address, leaving out containers (their health probes use localhost).</summary>
 public sealed record LocalTraffic(string Name, long Requests, string Instances, string Hosts);
 
 public enum StrayKind { NewService, Unnamed, Localhost }

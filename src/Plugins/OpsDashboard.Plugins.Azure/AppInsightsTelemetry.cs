@@ -368,11 +368,15 @@ internal static class AppInsightsTelemetry
         | summarize items = count(), instances = strcat_array(make_set(cloud_RoleInstance, 5), ", ") by cloud_RoleName
         """;
 
+    /// <summary>
+    /// Containers are left out here rather than afterwards: only a few instance names come back, so a laptop could be
+    /// lost among a service's replicas.
+    /// </summary>
     public static string LocalTrafficQuery(TimeSpan window) => $"""
         requests
         | where timestamp > ago({Minutes(window)})
         | extend host = tostring(parse_url(url).Host), port = tostring(parse_url(url).Port)
-        | where host =~ 'localhost' or host startswith '127.' or host in ('::1', '[::1]', '0.0.0.0')
+        | where {AppInsightsMap.IsLocalHost} and not({AppInsightsMap.IsContainer})
         | summarize requests = count(), instances = strcat_array(make_set(cloud_RoleInstance, 5), ", "),
                     hosts = strcat_array(make_set(iff(isempty(port), host, strcat(host, ':', port)), 5), ", ") by cloud_RoleName
         """;
