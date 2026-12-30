@@ -101,19 +101,28 @@ public sealed class RedisConnectionsTests : IAsyncDisposable
         Assert.Single(_server.Received, c => c[0] == "MEMORY");
     }
 
+    /// <summary>What the client library sends by itself to sign in and look at the server, on each of its two connections.</summary>
+    private static readonly HashSet<string> SignIn =
+    [
+        "AUTH", "CLIENT SETNAME", "CLIENT SETINFO", "CLIENT ID", "CONFIG GET", "SENTINEL MASTERS", "CLUSTER NODES", "ECHO",
+    ];
+
+    private static bool IsSignIn(string[] c) => SignIn.Contains(c[0]) || (c.Length > 1 && SignIn.Contains($"{c[0]} {c[1]}"));
+
     [Fact]
     public async Task Only_read_only_commands_are_sent()
     {
         AnswerEverything();
         ServeKeys();
         var session = await ConnectAsync();
-        _server.Received.Clear(); // the client library's own sign-in
 
         await _connections.ReadAsync(session, Cancel);
         await _connections.KeySpaceAsync(session, Cancel);
 
-        Assert.NotEmpty(_server.Received);
-        Assert.All(_server.Received, c => Assert.True(RedisReadOnly.IsAllowed(c[0], c[1..]), string.Join(' ', c)));
+        // The second connection signs in in the background, so its commands can arrive at any point: they're named, not cleared.
+        Assert.Contains(_server.Received, c => c[0] == "SLOWLOG");
+        Assert.Contains(_server.Received, c => c[0] == "SCAN");
+        Assert.All(_server.Received, c => Assert.True(IsSignIn(c) || RedisReadOnly.IsAllowed(c[0], c[1..]), string.Join(' ', c)));
     }
 
     [Fact]
