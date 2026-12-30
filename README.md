@@ -290,7 +290,8 @@ saved investigations) is kept locally.
   under 500 ms over 30 days). The panel shows each environment's status and how much error budget is left; the
   *Service targets* check raises fast and slow burn-rate alerts (`SloRules`).
 - **Stray telemetry**: the *Stray telemetry* check spots services that start reporting to an environment from a
-  developer's machine or without a name (`unknown_service`), most strictly in production-like environments.
+  developer's machine or without a name (`unknown_service`), most strictly in production-like environments. Requests on
+  localhost give a developer's machine away, except from Kubernetes pods and Container Apps replicas (health probes).
 - **Why?** for failed calls: SQL error numbers, HTTP status codes and task results in plain words (`CallErrors`), and
   Log Analytics query errors (syntax, missing tables, access, throttling, limits) in the Azure plugin.
 

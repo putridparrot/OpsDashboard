@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using OpsDashboard.Core.Services;
 
 namespace OpsDashboard.Plugins.Azure.Tests;
@@ -58,6 +59,42 @@ public sealed class AppInsightsMapTests
             Assert.Contains(@"cloud_RoleName == 'o\'rders'", kql);
             Assert.Contains("ago(60m)", kql);
         }
+    }
+
+    [Theory]
+    [InlineData("shop--0000012-6c8d9f7b5-x2kqp", true)] // Container Apps replica
+    [InlineData("shop--k4wzt9b-6c8d9f7b5-h7vmq", true)] // Container Apps, revision with a random suffix
+    [InlineData("orders-api-7d9f8c6b5d-x2kqp", true)] // Kubernetes deployment
+    [InlineData("LAPTOP-42", false)]
+    [InlineData("DESKTOP-7D9F8C6-X2KQP", false)]
+    [InlineData("johns-laptop-linux", false)]
+    [InlineData("marks-macbook-pro", false)]
+    [InlineData("DEV-M", false)]
+    [InlineData("", false)]
+    public void Replicas_are_told_from_peoples_machines(string instance, bool replica) =>
+        Assert.Equal(replica, Regex.IsMatch(instance, AppInsightsMap.ReplicaPattern));
+
+    [Theory]
+    [InlineData("orders-db-0", true)] // stateful set
+    [InlineData("orders-agent-x2kqp", true)] // daemon set or job
+    [InlineData("orders-laptop", false)]
+    [InlineData("orders", false)]
+    public void Other_pods_are_recognised_by_their_suffix(string instance, bool pod) =>
+        Assert.Equal(pod, Regex.IsMatch(instance, AppInsightsMap.PodSuffixPattern));
+
+    [Fact]
+    public void Localhost_requests_to_containers_are_not_a_local_run()
+    {
+        var exclude = $"not({AppInsightsMap.IsContainer})";
+
+        // The page keeps every other host; the check only looks at localhost.
+        Assert.Contains($"not({AppInsightsMap.IsLocalHost} and {AppInsightsMap.IsContainer})", AppInsightsMap.HostsQuery("shop", Hour));
+        var check = AppInsightsTelemetry.LocalTrafficQuery(Hour);
+        Assert.Contains($"{AppInsightsMap.IsLocalHost} and {exclude}", check);
+        Assert.True(check.IndexOf(exclude, StringComparison.Ordinal) < check.IndexOf("summarize", StringComparison.Ordinal));
+
+        // A pod suffix only counts on an instance named after its service.
+        Assert.Contains("isnotempty(cloud_RoleName) and cloud_RoleInstance startswith strcat(cloud_RoleName, '-')", AppInsightsMap.IsContainer);
     }
 
     [Fact]

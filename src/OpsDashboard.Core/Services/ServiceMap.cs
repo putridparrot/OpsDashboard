@@ -127,7 +127,10 @@ public sealed record ServiceIdentity(
     public static bool IsUnnamed(string service) =>
         service.Length == 0 || service == NoName || service.StartsWith("unknown_service", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Called on localhost or a loopback address: almost certainly running on someone's own machine.</summary>
+    /// <summary>
+    /// Called on localhost or a loopback address: almost certainly running on someone's own machine. Providers leave
+    /// containers' localhost requests (health probes) out of <see cref="Hosts"/>.
+    /// </summary>
     public bool RunsLocally => Hosts.Any(h => IsLocal(h.Host));
 
     /// <summary>Instances reporting different app versions: a rollout in progress, or one left behind.</summary>
