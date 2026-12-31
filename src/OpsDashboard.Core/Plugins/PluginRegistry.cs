@@ -46,6 +46,7 @@ public static class PluginCapabilities
         (typeof(Data.ISearchProvider), "Search services", "Search indexes, indexers and documents"),
         (typeof(Data.IBlobProvider), "File storage", "Storage accounts: containers, folders and files"),
         (typeof(IErrorKnowledge), "Error knowledge", "The provider's service hosts and error codes, for reading error text"),
+        (typeof(Health.IEdgeDetector), "Edge detection", "Tells whether a CDN or the service's own server gave a health check's answer"),
         (typeof(IDependencyLookup), "Dependency lookup", "Finds the cloud resource behind a host named in an error"),
         (typeof(IOverviewContributor), "Overview cards", "Cards attached to the Overview"),
         (typeof(IResourceLinkProvider), "Resource links", "Where to go from a resource: the cloud's portal or an app page"),
