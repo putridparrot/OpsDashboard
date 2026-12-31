@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using OpsDashboard.Core.Explanations;
 using OpsDashboard.Core.Plugins;
 using OpsDashboard.Core.Providers;
 
@@ -13,7 +14,7 @@ public sealed class AwsPlugin : IOpsPlugin
 
     public string Name => "AWS";
 
-    public string Description => "AWS's public status: open and recent events by region and service. Needs no account or sign-in.";
+    public string Description => "AWS's public status: open and recent events by region and service. Also explains AWS error codes and host names. Needs no account or sign-in.";
 
     public string Group => PluginGroups.Clouds;
 
@@ -22,6 +23,7 @@ public sealed class AwsPlugin : IOpsPlugin
     public void ConfigureServices(IServiceCollection services)
     {
         services.AddSingleton<AwsStatus>();
+        services.AddSingleton<IErrorKnowledge, AwsErrorKnowledge>();
         services.AddSingleton<IServiceHealthProvider>(sp => sp.GetRequiredService<AwsStatus>());
         services.AddSingleton<IOverviewCards, AwsCards>();
     }

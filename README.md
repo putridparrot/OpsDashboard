@@ -27,9 +27,9 @@ under the local app-data folder (`%LOCALAPPDATA%` on Windows, `~/Library/Applica
 | `src/OpsDashboard.Desktop.Windows` | Windows host: WPF + BlazorWebView, tray icon (coloured by the worst open finding), notifications, dark title bar. |
 | `src/OpsDashboard.Desktop.CrossPlatform` | macOS / Linux host: Photino window (also runs on Windows, without a tray). |
 | `src/Plugins/OpsDashboard.Plugins.Azure` | Azure: sign-in (Azure CLI / azd / Azure PowerShell login), subscriptions and resource groups, Resource Graph inventory, AKS clusters (and what Container Insights recorded about them), Service Health and Resource Health (the **Azure status** page), Azure Monitor alerts (the **Azure alerts** page), KQL against Resource Graph and Log Analytics, Azure "Why?" rules. |
-| `src/Plugins/OpsDashboard.Plugins.Aws` | AWS's public status (no sign-in). Accounts and resources to come. |
-| `src/Plugins/OpsDashboard.Plugins.Gcp` | Google Cloud's public status (no sign-in). Projects and resources to come. |
-| `src/Plugins/OpsDashboard.Plugins.Cloudflare` | Cloudflare's public status (no sign-in): incidents, maintenance, services and data centres. |
+| `src/Plugins/OpsDashboard.Plugins.Aws` | AWS's public status and error codes (no sign-in). Accounts and resources to come. |
+| `src/Plugins/OpsDashboard.Plugins.Gcp` | Google Cloud's public status and error codes (no sign-in). Projects and resources to come. |
+| `src/Plugins/OpsDashboard.Plugins.Cloudflare` | Cloudflare's public status (no sign-in): incidents, maintenance, services and data centres; and its error codes. |
 | `src/Plugins/OpsDashboard.Plugins.Inventory` | The cloud-neutral Resources page. |
 | `src/Plugins/OpsDashboard.Plugins.Kubernetes` | Kubernetes: problems, workloads, routes, Helm releases, events archive, workload pages with pod stories, live logs. |
 | `src/Plugins/OpsDashboard.Plugins.Queries` | The query library: save, run and pin queries (in any language a provider offers) to the Overview. |
@@ -276,7 +276,8 @@ clusters, and the services map (the app and its Application Insights). Other lin
   trying to reach, recognised error codes (HTTP, SQL Server, Kubernetes, the app's own wording…) in plain words, and the kind
   of failure (timeout, DNS, auth, TLS, throttling…) with where to look next. Errors no specific rule recognises get their
   "Why?" this way, and findings of Warning or worse show a **Likely cause** box. Each cloud plugin adds what it knows through
-  `IErrorKnowledge` (Azure: its service host names and Azure, Entra, Log Analytics and Service Bus codes) and looks the hosts up
+  `IErrorKnowledge` (Azure: its service host names and Azure, Entra, Log Analytics and Service Bus codes;
+  AWS, Google Cloud and Cloudflare: their service host names and common codes, including whether a Cloudflare 52x means your own server) and looks the hosts up
   through `IDependencyLookup` (Azure: Resource Graph, with network access and Resource Health). Rules only; no AI.
 - **Service catalogue** (Services → click a service → *Who owns this*): owner, team, on-call, repository, runbook, links and
   notes per service, kept with your settings (so exported and imported with them). **Hide** marks known noise, such as a

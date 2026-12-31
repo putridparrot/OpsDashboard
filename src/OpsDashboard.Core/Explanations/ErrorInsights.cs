@@ -38,7 +38,11 @@ public sealed record Dependency(string Host, int? Port, string Service)
 }
 
 /// <summary>A recognised error (an HTTP status, a SQL error number, a cloud error code...) and what it means.</summary>
-public sealed record KnownError(string Code, string Meaning);
+public sealed record KnownError(string Code, string Meaning)
+{
+    /// <summary>The kind of failure this code always means, for when the wording around it doesn't say.</summary>
+    public FailureKind Kind { get; init; }
+}
 
 /// <summary>
 /// The likely cause of an error: the exception (if any) and where in the app's own code it came from, what it was
@@ -121,9 +125,15 @@ public static partial class ErrorInsights
         return Build(null, first, null, text, knowledge);
     }
 
-    private static ErrorDiagnosis Build(string? type, string message, string? location, string errorText, IReadOnlyList<IErrorKnowledge> knowledge) =>
-        new(type, message.Length > 240 ? message[..240].TrimEnd() + "…" : message, location,
-            Dependencies(errorText, knowledge), Known(errorText, knowledge), Classify(errorText));
+    private static ErrorDiagnosis Build(string? type, string message, string? location, string errorText, IReadOnlyList<IErrorKnowledge> knowledge)
+    {
+        var known = Known(errorText, knowledge);
+        var kind = Classify(errorText);
+        if (kind == FailureKind.Unknown)
+            kind = known.Select(k => k.Kind).FirstOrDefault(k => k != FailureKind.Unknown);
+        return new(type, message.Length > 240 ? message[..240].TrimEnd() + "…" : message, location,
+            Dependencies(errorText, knowledge), known, kind);
+    }
 
     private static string? Location(List<Match> frames)
     {
@@ -355,7 +365,7 @@ public static partial class ErrorInsights
     private static partial Regex StackFrame();
 
     // A host name, standing alone or after "://" in a URL, but not after a single "/" (a path segment).
-    [GeneratedRegex(@"(?<![\w.@-])(?<!(?<!/)/)(?<host>(?:[a-z0-9-]+\.)+(?:net|com|io|org|local|svc|internal))(?::(?<port>\d{2,5}))?(?![\w-])", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<![\w.@-])(?<!(?<!/)/)(?<host>(?:[a-z0-9-]+\.)+(?:net|com|io|org|local|svc|internal|on\.aws|run\.app|pkg\.dev|workers\.dev|pages\.dev))(?::(?<port>\d{2,5}))?(?![\w-])", RegexOptions.IgnoreCase)]
     private static partial Regex HostPattern();
 
     // "status code 503", "StatusCode: 503", "503 (Service Unavailable)", "statuscode: 503", "Status: 503", "HTTP 503".
