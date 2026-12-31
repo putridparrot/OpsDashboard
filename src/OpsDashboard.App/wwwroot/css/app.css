@@ -51,17 +51,30 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-topbar-findings:hover { text-decoration: underline; }
 .od-topbar-findings.clear { color: var(--od-muted); }
 .od-topbar-lookup { margin: 0; }
-.od-nav { flex: 0 0 auto; display: flex; flex-direction: column; border-right: 1px solid var(--od-border); background: var(--od-bg); overflow-y: auto; padding-top: 8px; }
+.od-nav { flex: 0 0 auto; box-sizing: border-box; width: var(--od-nav-width, 248px); max-width: 50vw; display: flex; flex-direction: column; border-right: 1px solid var(--od-border); background: var(--od-bg); }
+.od-nav-filter { flex: 0 0 auto; padding: 10px 10px 6px; }
+.od-nav-filter .od-input { width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 13px; }
+.od-nav-filter .od-input:focus-visible { outline: 2px solid var(--od-accent); outline-offset: -1px; }
+.od-nav-list { flex: 1 1 auto; min-height: 0; overflow: hidden auto; }
+.od-nav-none { margin: 8px 20px; font-size: 13px; color: var(--od-muted); }
+/* What Enter opens. */
+.od-nav .od-nav-first .positioning-region { background: var(--od-code-bg); border-radius: 4px; }
+/* Mostly over the page's own margin, so it's easy to grab without covering the menu's scroll bar. */
+.od-splitter { flex: 0 0 7px; margin: 0 -6px 0 -1px; position: relative; z-index: 1; cursor: col-resize; touch-action: none; outline: none; }
+.od-splitter::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; }
+.od-splitter:hover::before, .od-splitter:focus-visible::before, .od-splitter.dragging::before { background: var(--od-accent); }
 /* Roomier items, as Fluent v5's nav draws them: 40px rows, 10px in from the left, 16px between icon and label. */
-.od-nav .fluent-nav-menu { padding: 0 4px 0 10px; }
+.od-nav .fluent-nav-menu { width: 100% !important; box-sizing: border-box; padding: 0 4px 0 10px; }
 .od-nav .fluent-nav-menu .fluent-nav-item { margin: 2px 0; }
 .od-nav .fluent-nav-menu .fluent-nav-item .positioning-region { min-height: 40px; padding: 0 8px 0 10px; }
 .od-nav .fluent-nav-menu .fluent-nav-item .content-region { margin-inline-start: 0; }
-.od-nav .fluent-nav-menu .fluent-nav-item .fluent-nav-text { margin-inline-start: 16px; }
+.od-nav .fluent-nav-menu .fluent-nav-item .content-region { flex: 1 1 auto; width: 100%; min-width: 0; }
+.od-nav .fluent-nav-menu .fluent-nav-item .fluent-nav-text { flex: 1 1 auto; min-width: 0; max-width: none; margin-inline-start: 16px; }
 .od-nav .fluent-nav-menu .fluent-nav-item .active .fluent-nav-text { font-weight: 600; }
 .od-nav .fluent-nav-menu .fluent-nav-item .active .positioning-region::before { left: 0; top: 10px; margin: 0; width: 4px; height: 20px; border-radius: 2px; }
 .od-nav-group { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 32px; margin: 10px 0 0; padding: 0 8px 0 10px; font: inherit; font-size: 12px; font-weight: 600; color: var(--od-muted); background: none; border: 0; border-radius: 4px; cursor: pointer; text-align: left; }
-.od-nav-group:hover { background: var(--od-code-bg); color: var(--od-text); }
+div.od-nav-group { box-sizing: border-box; cursor: default; }
+button.od-nav-group:hover { background: var(--od-code-bg); color: var(--od-text); }
 .od-nav-group:focus-visible { outline: 2px solid var(--od-accent); outline-offset: -2px; }
 .od-nav-end { height: 1px; margin: 10px 10px 8px; background: var(--od-border); }
 .od-brand { font-weight: 600; font-size: 16px; color: inherit; text-decoration: none; }

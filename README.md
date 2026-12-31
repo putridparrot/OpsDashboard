@@ -79,6 +79,9 @@ Both are saved with your settings, so they're exported and imported with them.
   page.
 - **Top bar**: the app name, the open-findings summary (links to Findings) and the theme button, which cycles
   System → Light → Dark.
+- **Menu**: type in *Filter menu* to find a page by its name or its group's; Enter opens the first match and Esc clears.
+  Drag the bar on the menu's right edge to resize it (or focus it and use the arrow keys); double-click for the usual
+  width. The width is remembered on this machine, not exported with the settings.
 - **Back and forward**: before every page's title, or Alt+← / Alt+→ (outside text boxes), or the mouse's back and
   forward buttons. The app keeps its own list (`NavigationHistory`), and going back reopens the page at that address.
 - **Tray (Windows)**: Settings → *Window and tray*. Minimizing hides to the tray (on by default); closing can also

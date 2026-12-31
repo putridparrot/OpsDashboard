@@ -6,53 +6,103 @@
 @inject NavigationManager Nav
 
 <nav class="od-nav" aria-label="Main">
-    <FluentNavMenu Width="248" Title="Main menu">
-        <FluentNavLink Href="" Match="NavLinkMatch.All" Icon="@(new Icons.Regular.Size20.Board())">Overview</FluentNavLink>
-        <FluentNavLink Href="findings" Match="@MatchFor("findings")" Icon="@(new Icons.Regular.Size20.Warning())">
-            Findings
-            @if (_openFindings > 0)
+    <div class="od-nav-filter">
+        <input type="search" class="od-input" placeholder="Filter menu" aria-label="Filter menu" title="Enter opens the first match, Esc clears"
+               autocomplete="off" spellcheck="false" value="@_filter" @oninput="e => _filter = e.Value?.ToString() ?? string.Empty" @onkeydown="FilterKeyDown" />
+    </div>
+    <div class="od-nav-list">
+        <FluentNavMenu Title="Main menu">
+            @foreach (var item in Top)
             {
-                <span class="od-count">@_openFindings</span>
+                @Link(item)
             }
-        </FluentNavLink>
-        <FluentNavLink Href="timeline" Match="@MatchFor("timeline")" Icon="@(new Icons.Regular.Size20.Timeline())">Timeline</FluentNavLink>
-        <FluentNavLink Href="blind-spots" Match="@MatchFor("blind-spots")" Icon="@(new Icons.Regular.Size20.EyeOff())">
-            Blind spots
-            @if (_blindSpots > 0)
+            @foreach (var group in Groups)
             {
-                <span class="od-count">@_blindSpots</span>
-            }
-        </FluentNavLink>
-        @foreach (var group in Groups)
-        {
-            <button type="button" class="od-nav-group" aria-expanded="@(group.Collapsed ? "false" : "true")" @onclick="() => Fold(group.Name, !group.Collapsed)">
-                <span>@group.Name</span>
-                <FluentIcon Value="@(group.Collapsed ? new Icons.Regular.Size16.ChevronRight() : (Icon)new Icons.Regular.Size16.ChevronDown())" Color="Color.Neutral" />
-            </button>
-            @if (!group.Collapsed)
-            {
-                @foreach (var entry in group.Pages)
+                @if (Filtering)
                 {
-                    <FluentNavLink @key="entry.Item.Href" Href="@entry.Item.Href" Match="@MatchFor(entry.Item.Href)" Icon="@NavIcons.Resolve(entry.Item.Icon)">@entry.Item.Title</FluentNavLink>
+                    <div class="od-nav-group">@group.Name</div>
+                }
+                else
+                {
+                    <button type="button" class="od-nav-group" aria-expanded="@(group.Collapsed ? "false" : "true")" @onclick="() => Fold(group.Name, !group.Collapsed)">
+                        <span>@group.Name</span>
+                        <FluentIcon Value="@(group.Collapsed ? new Icons.Regular.Size16.ChevronRight() : (Icon)new Icons.Regular.Size16.ChevronDown())" Color="Color.Neutral" />
+                    </button>
+                }
+                @if (!group.Collapsed)
+                {
+                    @foreach (var entry in group.Pages)
+                    {
+                        @Link(entry.Item)
+                    }
                 }
             }
+            @if (Bottom.Any())
+            {
+                <div class="od-nav-end" role="separator"></div>
+            }
+            @foreach (var item in Bottom)
+            {
+                @Link(item)
+            }
+        </FluentNavMenu>
+        @if (FirstShown is null)
+        {
+            <p class="od-nav-none" role="status">Nothing in the menu matches.</p>
         }
-        <div class="od-nav-end" role="separator"></div>
-        <FluentNavLink Href="checks" Match="@MatchFor("checks")" Icon="@(new Icons.Regular.Size20.CalendarClock())">Background checks</FluentNavLink>
-        <FluentNavLink Href="plugins" Match="@MatchFor("plugins")" Icon="@(new Icons.Regular.Size20.PuzzlePiece())">Plugins</FluentNavLink>
-        <FluentNavLink Href="settings" Match="@MatchFor("settings")" Icon="@(new Icons.Regular.Size20.Settings())">Settings</FluentNavLink>
-    </FluentNavMenu>
+    </div>
 </nav>
 
 @code {
     private int _openFindings;
     private int _blindSpots;
 
-    private IReadOnlyList<MenuGroup> Groups => MenuLayout.Visible(Plugins.NavItems, Settings.Current.Menu);
+    private string _filter = "";
+
+    // The app's own pages, above and below the plugins' groups.
+    private static readonly NavItem[] AppTop =
+        [new("Overview", "", "Board"), new("Findings", "findings", "Warning"), new("Timeline", "timeline", "Timeline"), new("Blind spots", "blind-spots", "EyeOff")];
+    private static readonly NavItem[] AppBottom =
+        [new("Background checks", "checks", "CalendarClock"), new("Plugins", "plugins", "PuzzlePiece"), new("Settings", "settings", "Settings")];
+
+    private bool Filtering => !string.IsNullOrWhiteSpace(_filter);
+
+    private IEnumerable<NavItem> Top => AppTop.Where(i => MenuLayout.Matches(_filter, i.Title));
+
+    private IEnumerable<NavItem> Bottom => AppBottom.Where(i => MenuLayout.Matches(_filter, i.Title));
+
+    private IReadOnlyList<MenuGroup> AllGroups => MenuLayout.Visible(Plugins.NavItems, Settings.Current.Menu);
+
+    private IReadOnlyList<MenuGroup> Groups => MenuLayout.Filter(AllGroups, _filter);
+
+    /// <summary>What Enter opens while filtering.</summary>
+    private NavItem? FirstShown => Top.Concat(Groups.SelectMany(g => g.Pages).Select(p => p.Item)).Concat(Bottom).FirstOrDefault();
+
+    private int CountFor(string href) => href switch { "findings" => _openFindings, "blind-spots" => _blindSpots, _ => 0 };
+
+    private RenderFragment Link(NavItem item) => @<FluentNavLink @key="item.Href" Href="@item.Href" Match="@MatchFor(item.Href)" Icon="@NavIcons.Resolve(item.Icon)" title="@item.Title"
+            Class="@(Filtering && item.Href == FirstShown?.Href ? "od-nav-first" : null)">
+            @item.Title
+            @if (CountFor(item.Href) is > 0 and var count)
+            {
+                <span class="od-count">@count</span>
+            }
+        </FluentNavLink>;
+
+    private void FilterKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            _filter = "";
+        else if (e.Key == "Enter" && Filtering && FirstShown is { } first)
+        {
+            _filter = "";
+            Nav.NavigateTo(first.Href);
+        }
+    }
 
     private void Fold(string group, bool folded) => Settings.Update(s => MenuLayout.SetCollapsed(s.Menu, group, folded));
 
-    private IEnumerable<string> Hrefs => Groups.SelectMany(g => g.Pages).Select(p => p.Item.Href).Concat(["findings", "timeline", "blind-spots", "checks", "plugins", "settings"]);
+    private IEnumerable<string> Hrefs => AllGroups.SelectMany(g => g.Pages).Select(p => p.Item.Href).Concat(AppTop.Concat(AppBottom).Select(i => i.Href));
 
     /// <summary>
     /// Only the most specific menu item for this page matches by prefix; the rest must match exactly. Otherwise
@@ -87,7 +137,11 @@
         StateHasChanged();
     });
 
-    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => InvokeAsync(StateHasChanged);
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => InvokeAsync(() =>
+    {
+        _filter = ""; // found it: the whole menu again
+        StateHasChanged();
+    });
 
     public void Dispose()
     {

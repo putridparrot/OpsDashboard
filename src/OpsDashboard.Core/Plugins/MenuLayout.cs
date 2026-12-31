@@ -46,6 +46,16 @@ public static class MenuLayout
     public static IReadOnlyList<MenuGroup> Visible(IEnumerable<NavItem> items, MenuSettings settings) =>
         Build(items, settings).Select(g => g with { Pages = g.Pages.Where(p => !p.Hidden).ToList() }).Where(g => g.Pages.Count > 0).ToList();
 
+    /// <summary>Every word typed is in one of the texts, in any order.</summary>
+    public static bool Matches(string filter, params string[] texts) =>
+        filter.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).All(w => texts.Any(t => t.Contains(w, StringComparison.CurrentCultureIgnoreCase)));
+
+    /// <summary>Only the pages that match, by title or group name. Their groups are unfolded: a match has to be seen.</summary>
+    public static IReadOnlyList<MenuGroup> Filter(IReadOnlyList<MenuGroup> groups, string filter) =>
+        string.IsNullOrWhiteSpace(filter) ? groups
+            : groups.Select(g => g with { Collapsed = false, Pages = g.Pages.Where(p => Matches(filter, p.Item.Title, g.Name)).ToList() })
+                .Where(g => g.Pages.Count > 0).ToList();
+
     public static void SetHidden(MenuSettings settings, string href, bool hidden) => Set(settings.Hidden, href, hidden);
 
     public static void SetCollapsed(MenuSettings settings, string group, bool collapsed) => Set(settings.Collapsed, group, collapsed);

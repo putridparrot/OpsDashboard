@@ -8,6 +8,8 @@
     <TopBar />
     <div class="od-body">
         <NavMenu />
+        <div class="od-splitter" @ref="_splitter" role="separator" aria-orientation="vertical" aria-label="Menu width" tabindex="0"
+             title="Drag to resize the menu; double-click for the usual width"></div>
         <main class="od-main" @key="History.Moves">
             @Body
         </main>
@@ -16,6 +18,7 @@
 
 @code {
     private DotNetObjectReference<MainLayout>? _self;
+    private ElementReference _splitter;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -23,6 +26,7 @@
             return;
         _self = DotNetObjectReference.Create(this);
         await JS.InvokeVoidAsync("opsDashboard.attachHistory", _self);
+        await JS.InvokeVoidAsync("opsDashboard.attachSplitter", _splitter);
     }
 
     [JSInvokable]
