@@ -41,6 +41,7 @@ under the local app-data folder (`%LOCALAPPDATA%` on Windows, `~/Library/Applica
 | `src/Plugins/OpsDashboard.Plugins.Releases` | Releases: what runs where, whether a new version made things worse, what went into it, deployment history. |
 | `src/Plugins/OpsDashboard.Plugins.Environments` | Changes and cost: snapshots of each environment, what changed between two of them, daily cost and cost jumps. |
 | `src/Plugins/OpsDashboard.Plugins.Data` | Search (search indexes, indexers and saved searches with alerts) and Files (browse storage, watch folders). |
+| [`tools/OpsDashboard.Demo`](tools/OpsDashboard.Demo/README.md) | The app in a browser with a made-up shop's data, and the script that takes the website's pictures from it. Not shipped. |
 | `tests/*` | Unit tests for every rule and judgement (principle 8). |
 
 ## Choosing what you see

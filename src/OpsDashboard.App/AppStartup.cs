@@ -14,7 +14,7 @@ public sealed class AppStartup : IAsyncDisposable
 {
     private IServiceProvider? _services;
 
-    private AppStartup(LocalDatabase database, PluginCatalog plugins)
+    internal AppStartup(LocalDatabase database, PluginCatalog plugins)
     {
         Database = database;
         Plugins = plugins;

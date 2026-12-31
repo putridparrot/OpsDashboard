@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- The real app on a made-up shop's data, in a browser. For the website's pictures and for trying things out; never shipped. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\OpsDashboard.App\OpsDashboard.App.csproj" />
+    <!-- Every plugin, found at start-up as in the desktop hosts. -->
+    <ProjectReference Include="..\..\src\Plugins\**\*.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Remove="pictures\**" />
+  </ItemGroup>
+
+</Project>

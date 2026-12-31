@@ -4,4 +4,8 @@
     <ProjectReference Include="..\OpsDashboard.Ui\OpsDashboard.Ui.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="OpsDashboard.Demo" />
+  </ItemGroup>
+
 </Project>

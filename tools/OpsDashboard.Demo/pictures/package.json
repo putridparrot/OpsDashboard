@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": { "pictures": "node take.mjs" },
+  "dependencies": { "playwright-core": "^1.66.1" }
+}

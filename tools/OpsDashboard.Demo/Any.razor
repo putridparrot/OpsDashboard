@@ -1,0 +1,7 @@
+@page "/{*path}"
+@* Sends every address to the shell; the app's own router takes it from there. *@
+
+@code {
+    [Microsoft.AspNetCore.Components.Parameter]
+    public string? Path { get; set; }
+}
