@@ -27,7 +27,7 @@
                 </ul>
             </section>
         }
-        @if (why.Diagnosis is { Dependencies.Count: > 0 } diagnosis)
+        @if (why.Diagnosis is { } diagnosis && (diagnosis.Dependencies.Count > 0 || diagnosis.Services.Count > 0))
         {
             <LikelyCause Diagnosis="diagnosis" At="At" />
         }

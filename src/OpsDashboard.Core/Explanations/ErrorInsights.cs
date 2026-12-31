@@ -43,6 +43,11 @@ public sealed record Dependency(string Host, int? Port, string Service)
     public bool IsExternal => Provider is null && KubeService is null;
 }
 
+/// <summary>A cloud service named by the error itself, such as by its SDK's exception type, without saying which host or region.</summary>
+/// <param name="StatusNames">What the provider's status page calls it, as in <see cref="Dependency.StatusNames"/>.</param>
+/// <param name="ServiceFault">The text says the service itself failed (such as "Service Unavailable"), rather than refusing the request.</param>
+public sealed record ServiceMention(string Provider, string Service, IReadOnlyList<string> StatusNames, bool ServiceFault);
+
 /// <summary>A recognised error (an HTTP status, a SQL error number, a cloud error code...) and what it means.</summary>
 public sealed record KnownError(string Code, string Meaning)
 {
@@ -57,6 +62,9 @@ public sealed record KnownError(string Code, string Meaning)
 public sealed record ErrorDiagnosis(string? ExceptionType, string Message, string? Location, IReadOnlyList<Dependency> Dependencies,
     IReadOnlyList<KnownError> Known, FailureKind Kind)
 {
+    /// <summary>Services the error names that <see cref="Dependencies"/> doesn't already cover.</summary>
+    public IReadOnlyList<ServiceMention> Services { get; init; } = [];
+
     /// <summary>The same failure has the same exception (or first error code) and first dependency; used to find others failing the same way.</summary>
     public string Signature => $"{ExceptionType ?? Known.FirstOrDefault()?.Code ?? Kind.ToString()}|{Dependencies.FirstOrDefault()?.Host ?? ""}";
 
@@ -80,6 +88,9 @@ public interface IErrorKnowledge
 
     /// <summary>The provider's own error codes recognised in the text, each with what it means.</summary>
     IEnumerable<KnownError> Known(string text) => [];
+
+    /// <summary>The provider's services that the text names other than by host, such as by an SDK's exception type.</summary>
+    IEnumerable<ServiceMention> Services(string text) => [];
 }
 
 /// <summary>
@@ -137,9 +148,18 @@ public static partial class ErrorInsights
         var kind = Classify(errorText);
         if (kind == FailureKind.Unknown)
             kind = known.Select(k => k.Kind).FirstOrDefault(k => k != FailureKind.Unknown);
-        return new(type, message.Length > 240 ? message[..240].TrimEnd() + "…" : message, location,
-            Dependencies(errorText, knowledge), known, kind);
+        var dependencies = Dependencies(errorText, knowledge);
+        return new(type, message.Length > 240 ? message[..240].TrimEnd() + "…" : message, location, dependencies, known, kind)
+        {
+            Services = Services(errorText, dependencies, knowledge),
+        };
     }
+
+    /// <summary>A host says more than an exception type (often the region), so a service with a host is left out.</summary>
+    private static List<ServiceMention> Services(string text, List<Dependency> dependencies, IReadOnlyList<IErrorKnowledge> knowledge) =>
+        knowledge.SelectMany(k => k.Services(text))
+            .Where(s => !dependencies.Any(d => d.Provider == s.Provider && d.StatusNames.Intersect(s.StatusNames).Any()))
+            .DistinctBy(s => (s.Provider, s.Service)).ToList();
 
     private static string? Location(List<Match> frames)
     {
