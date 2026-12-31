@@ -106,7 +106,8 @@ Read directly from each cluster's API with your own identity; no kubectl needed.
   read role inside the cluster (e.g. *Azure Kubernetes Service RBAC Reader*).
 - **kubeconfig contexts** you add to an environment (local clusters, and EKS/GKE until their plugins exist). The
   file is only read. Contexts that use credential plugins (kubelogin, aws, gke-gcloud-auth-plugin) run them, just as
-  kubectl would.
+  kubectl would. "Why?" for a refused sign-in or request gives EKS or GKE advice when the context still has the name `aws eks
+  update-kubeconfig`, eksctl or `gcloud` gave it (`ClusterClouds`).
 
 What it shows:
 
@@ -233,6 +234,7 @@ with the functions and operators it uses (`ago()`, `=~`, `make_set()`, `join kin
 
 The explanations come from rules in `OpsDashboard.Core/Learning` (`CommandExplainer`, `KqlExplainer`), unit tested
 and offline, like the "Why?" rules. Unknown commands and operators are described generically rather than guessed at.
+Covered: `az`, `aws`, `gcloud`, `kubectl`, `kubelogin`, `helm` and `redis-cli`.
 
 ## Services map
 

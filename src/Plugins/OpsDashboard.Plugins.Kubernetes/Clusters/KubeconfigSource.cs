@@ -17,6 +17,8 @@ public sealed class KubeconfigSource : IScopeDiscovery, ISignInProvider, IKubern
 
     public string DisplayName => "kubeconfig";
 
+    public string TopScopesName => "contexts";
+
     public static string Path =>
         Environment.GetEnvironmentVariable("KUBECONFIG")?.Split(System.IO.Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()
         ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".kube", "config");
@@ -46,7 +48,7 @@ public sealed class KubeconfigSource : IScopeDiscovery, ISignInProvider, IKubern
             {
                 Problem = new Explanation("kubeconfig.missing", "No kubeconfig file",
                     $"There's no kubeconfig at {Path}, so kubeconfig contexts can't be used.",
-                    ["Create one with your cluster's CLI (e.g. az aks get-credentials), or set KUBECONFIG."],
+                    ["Create one with your cluster's CLI (az aks get-credentials, aws eks update-kubeconfig or gcloud container clusters get-credentials), or set KUBECONFIG."],
                     "kubectl config get-contexts"),
             });
         }

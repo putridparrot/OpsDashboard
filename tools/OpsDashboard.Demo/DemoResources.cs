@@ -19,6 +19,8 @@ public sealed class DemoSignIn : ISignInProvider
 public sealed class DemoScopes : IScopeDiscovery
 {
     public string Provider => "azure";
+    public string TopScopesName => "subscriptions";
+    public string? ChildScopesName => "groups, clusters and telemetry";
     public Task<IReadOnlyList<CloudScope>> ListScopesAsync(CloudScope? parent, CancellationToken c) => Task.FromResult<IReadOnlyList<CloudScope>>(parent is null ? [new("azure", ScopeKinds.Subscription, "shop-prod", "Shop production")] : []);
     public CloudScope? GetParent(CloudScope scope) => null;
     public string ShowScopeCommand(CloudScope scope) => $"az account show -s {scope.Id}";

@@ -5,6 +5,8 @@
 @inject SettingsService Settings
 @inject IEnumerable<ISignInProvider> SignIns
 @inject IEnumerable<IScopeDiscovery> Discoveries
+@inject IEnumerable<ICacheProvider> Caches
+@inject IEnumerable<IRealtimeProvider> Realtime
 @inject ExplanationEngine Explanations
 @inject IJSRuntime JS
 @inject IDesktopHost Host
@@ -15,13 +17,15 @@
             and export/import of these settings.</p>
     </WhatItShows>
     <HowItWorks>
-        <p>The app signs in with the logins you already have (for Azure: <code>az login</code>). It asks only for
+        <p>The app signs in with the logins you already have (for Azure, <code>az login</code>; a kubeconfig context
+            uses whatever it's set up with). It asks only for
             read access and never stores keys or secrets. Settings live in a local SQLite file
             (<code>@LocalDatabase.DefaultPath()</code>) and contain nothing secret, so exports are safe to share.</p>
     </HowItWorks>
     <SeeItYourself>
         <CommandBlock Command="az account show" />
         <CommandBlock Command="az account list --all -o table" />
+        <CommandBlock Command="kubectl config get-contexts" />
     </SeeItYourself>
 </PageHeader>
 
@@ -59,9 +63,9 @@
 <section>
     <h2>Environments</h2>
     <p class="od-muted">An environment (dev, test, prod…) is a set of cloud scopes. Pages let you pick one or several.
-        Add telemetry sources (Application Insights) to say exactly where its services report, even from another
-        subscription; without any, the Services map reads every one in the environment's scopes. Likewise, add
-        Kubernetes clusters to watch only those, rather than every cluster in the environment's subscriptions.</p>
+        Add telemetry sources (e.g. Application Insights) to say exactly where its services report, even from
+        outside its other scopes; without any, the Services map reads every one in the environment's scopes. Likewise, add
+        Kubernetes clusters to watch only those, rather than every cluster in the environment's scopes.</p>
 
     @foreach (var env in _draft.Environments)
     {
@@ -99,56 +103,71 @@
                        value="@string.Join(", ", env.KubernetesNamespaces)" @onchange="e => env.KubernetesNamespaces = Patterns(e.Value)" />
                 <span class="od-muted od-small">Names or <code>*</code> patterns, for every cluster in this environment.</span>
             </div>
+            @* Settings only some clouds use are left out when none of its scopes are theirs, unless they're already filled in. *@
             <div class="od-add-scope">
-                <label class="od-muted" for="@($"signalr-{env.Id}")">SignalR services</label>
-                <input id="@($"signalr-{env.Id}")" class="od-input" style="min-width: 20rem;" placeholder="e.g. *-dev-* (empty: all in its subscriptions)"
-                       value="@string.Join(", ", env.RealtimeNames)" @onchange="e => env.RealtimeNames = Patterns(e.Value)" />
-                <label class="od-muted" for="@($"redis-{env.Id}")">Redis caches</label>
-                <input id="@($"redis-{env.Id}")" class="od-input" style="min-width: 20rem;" placeholder="e.g. payments-* (empty: all in its subscriptions)"
-                       value="@string.Join(", ", env.CacheNames)" @onchange="e => env.CacheNames = Patterns(e.Value)" />
+                @if (env.RealtimeNames.Count > 0 || env.MayUse(Realtime.Select(p => p.Provider)))
+                {
+                    <label class="od-muted" for="@($"signalr-{env.Id}")">SignalR services</label>
+                    <input id="@($"signalr-{env.Id}")" class="od-input" style="min-width: 20rem;" placeholder="e.g. *-dev-* (empty: all in its scopes)"
+                           value="@string.Join(", ", env.RealtimeNames)" @onchange="e => env.RealtimeNames = Patterns(e.Value)" />
+                }
+                @if (env.CacheNames.Count > 0 || env.MayUse(Caches.Select(p => p.Provider)))
+                {
+                    <label class="od-muted" for="@($"redis-{env.Id}")">Redis caches</label>
+                    <input id="@($"redis-{env.Id}")" class="od-input" style="min-width: 20rem;" placeholder="e.g. payments-* (empty: all in its scopes)"
+                           value="@string.Join(", ", env.CacheNames)" @onchange="e => env.CacheNames = Patterns(e.Value)" />
+                }
             </div>
 
             @{
                 var telemetry = TelemetryPicker(env.Id);
                 var picked = env.Scopes.Count(s => s.Kind == ScopeKinds.Telemetry);
             }
-            <div class="od-add-scope">
-                <span class="od-muted">Application Insights</span>
-                <span>@(picked == 0 ? "every one in this environment's subscriptions" : $"{picked} chosen; only these are read")</span>
-                <FluentButton OnClick="() => ToggleTelemetryAsync(telemetry)" Disabled="telemetry.Loading">@(telemetry.Open ? "Done" : "Choose…")</FluentButton>
-            </div>
-            <ProgressLine Show="telemetry.Loading" />
-            @if (telemetry.Open)
+            @if (picked > 0 || env.MayUse(Discoveries.Where(d => d is IScopeSearch).Select(d => d.Provider)))
             {
-                <div class="od-picker">
-                    @if (telemetry.Problem is { } problem)
-                    {
-                        <WhyPanel Explanation="problem" Open="true" />
-                    }
-                    else if (telemetry.All is { } all)
-                    {
-                        var shown = all.Where(s => s.Matches(telemetry.Filter)).ToList();
-                        <div class="od-add-scope">
-                            <input class="od-input od-scope-filter" type="search" placeholder="Filter, e.g. dev-insights" aria-label="Filter Application Insights"
-                                   value="@telemetry.Filter" @oninput="e => telemetry.Filter = e.Value?.ToString() ?? string.Empty" />
-                            <FluentButton OnClick="() => SetPicked(env, shown, true)">Tick @shown.Count shown</FluentButton>
-                            <FluentButton OnClick="() => SetPicked(env, shown, false)">Untick shown</FluentButton>
-                            <span class="od-muted od-small">@picked of @all.Count in every subscription you can see. Tick none to read every one in the environment's subscriptions.</span>
-                        </div>
-                        <div class="od-picker-list">
-                            @foreach (var scope in shown.Take(MaxShown))
-                            {
-                                <FluentCheckbox Value="@env.Scopes.Any(s => s.SameAs(scope))" ValueChanged="@(on => SetPicked(env, [scope], on))" Label="@(scope.DisplayName ?? scope.Id)" />
-                            }
-                        </div>
-                        @if (shown.Count > MaxShown)
-                        {
-                            <p class="od-muted od-small">Showing @MaxShown of @shown.Count: filter to narrow them down.</p>
-                        }
-                    }
+                <div class="od-add-scope">
+                    <span class="od-muted">Application Insights</span>
+                    <span>@(picked == 0 ? "every one in this environment's subscriptions" : $"{picked} chosen; only these are read")</span>
+                    <FluentButton OnClick="() => ToggleTelemetryAsync(telemetry)" Disabled="telemetry.Loading">@(telemetry.Open ? "Done" : "Choose…")</FluentButton>
                 </div>
+                <ProgressLine Show="telemetry.Loading" />
+                @if (telemetry.Open)
+                {
+                    <div class="od-picker">
+                        @if (telemetry.Problem is { } problem)
+                        {
+                            <WhyPanel Explanation="problem" Open="true" />
+                        }
+                        else if (telemetry.All is { } all)
+                        {
+                            var shown = all.Where(s => s.Matches(telemetry.Filter)).ToList();
+                            <div class="od-add-scope">
+                                <input class="od-input od-scope-filter" type="search" placeholder="Filter, e.g. dev-insights" aria-label="Filter Application Insights"
+                                       value="@telemetry.Filter" @oninput="e => telemetry.Filter = e.Value?.ToString() ?? string.Empty" />
+                                <FluentButton OnClick="() => SetPicked(env, shown, true)">Tick @shown.Count shown</FluentButton>
+                                <FluentButton OnClick="() => SetPicked(env, shown, false)">Untick shown</FluentButton>
+                                <span class="od-muted od-small">@picked of @all.Count in every subscription you can see. Tick none to read every one in the environment's subscriptions.</span>
+                            </div>
+                            <div class="od-picker-list">
+                                @foreach (var scope in shown.Take(MaxShown))
+                                {
+                                    <FluentCheckbox Value="@env.Scopes.Any(s => s.SameAs(scope))" ValueChanged="@(on => SetPicked(env, [scope], on))" Label="@(scope.DisplayName ?? scope.Id)" />
+                                }
+                            </div>
+                            @if (shown.Count > MaxShown)
+                            {
+                                <p class="od-muted od-small">Showing @MaxShown of @shown.Count: filter to narrow them down.</p>
+                            }
+                        }
+                    </div>
+                }
             }
 
+            @{
+                var source = Discoveries.FirstOrDefault(d => d.Provider == add.Provider);
+                var topName = source?.TopScopesName ?? "scopes";
+                var childName = source?.ChildScopesName;
+            }
             <div class="od-add-scope">
                 <select class="od-select" aria-label="Provider" value="@add.Provider" @onchange="e => ProviderChanged(add, e)">
                     @foreach (var discovery in Discoveries)
@@ -156,12 +175,12 @@
                         <option value="@discovery.Provider">@discovery.Provider</option>
                     }
                 </select>
-                <FluentButton OnClick="() => LoadScopesAsync(add, null)" Disabled="add.Loading">Load subscriptions / accounts</FluentButton>
+                <FluentButton OnClick="() => LoadScopesAsync(add, null)" Disabled="add.Loading">Load @topName</FluentButton>
 
                 @if (add.TopScopes.Count > 0)
                 {
                     var tops = add.TopScopes.Where(s => s.Matches(add.TopFilter) || s.Id == add.TopId).ToList();
-                    <input class="od-input od-scope-filter" type="search" placeholder="Filter…" aria-label="Filter subscriptions"
+                    <input class="od-input od-scope-filter" type="search" placeholder="Filter…" aria-label="@($"Filter {topName}")"
                            value="@add.TopFilter" @oninput="e => TopFilterChanged(add, e)" />
                     <select class="od-select" aria-label="Scope" value="@add.TopId" @onchange="e => TopChanged(add, e)">
                         <option value="">@(string.IsNullOrWhiteSpace(add.TopFilter) ? "Pick one…" : $"Pick one… ({tops.Count} matching)")</option>
@@ -173,17 +192,17 @@
                 }
                 @if (add.Top is not null || add.Searched)
                 {
-                    @if (add.Top is not null)
+                    @if (add.Top is not null && childName is not null)
                     {
-                        <FluentButton OnClick="() => LoadScopesAsync(add, add.Top)" Disabled="add.Loading">Load groups, clusters and telemetry</FluentButton>
+                        <FluentButton OnClick="() => LoadScopesAsync(add, add.Top)" Disabled="add.Loading">Load @childName</FluentButton>
                     }
                     @if (add.ChildScopes.Count > 0)
                     {
                         var matches = add.ChildMatches;
-                        <input class="od-input od-scope-filter" type="search" placeholder="Filter, e.g. dev-rg" aria-label="Filter groups, clusters and telemetry"
+                        <input class="od-input od-scope-filter" type="search" placeholder="Filter, e.g. dev-rg" aria-label="@($"Filter {childName}")"
                                value="@add.ChildFilter" @oninput="e => ChildFilterChanged(add, e)" />
-                        <select class="od-select" aria-label="Group" value="@add.ChildId" @onchange="e => add.ChildId = e.Value?.ToString()">
-                            @* Filtering (or searching) means you're after something specific, so "the whole subscription" isn't offered then. *@
+                        <select class="od-select" aria-label="Scope inside it" value="@add.ChildId" @onchange="e => add.ChildId = e.Value?.ToString()">
+                            @* Filtering (or searching) means you're after something specific, so "all of it" isn't offered then. *@
                             <option value="">@(add.Top is null ? $"Pick one… ({matches.Count} found)" : add.Filtering ? $"Pick one… ({matches.Count} matching)" : "All of it")</option>
                             @foreach (var kind in matches.GroupBy(s => s.Kind))
                             {
@@ -198,7 +217,7 @@
                     }
                     else if (add.Searched)
                     {
-                        <span class="od-muted">Nothing called “@add.SearchText.Trim()” in any subscription you can see.</span>
+                        <span class="od-muted">Nothing called “@add.SearchText.Trim()” in any of the @topName you can see.</span>
                     }
                     <FluentButton Appearance="Appearance.Accent" Disabled="!add.CanAdd" OnClick="() => AddScope(env, add)">Add</FluentButton>
                     @if ((add.Filtering || add.Top is null) && add.ChildMatches.Count > 1)
@@ -207,10 +226,10 @@
                     }
                 }
             </div>
-            @if (Discoveries.FirstOrDefault(d => d.Provider == add.Provider) is IScopeSearch search)
+            @if (source is IScopeSearch search)
             {
                 <div class="od-add-scope">
-                    <span class="od-muted">Or find a cluster, group or telemetry source by name, in every subscription:</span>
+                    <span class="od-muted">Or find @childName by name, in all your @topName:</span>
                     <input class="od-input od-scope-filter" type="search" placeholder="e.g. orders-dev" aria-label="Find by name"
                            value="@add.SearchText" @oninput="e => add.SearchText = e.Value?.ToString() ?? string.Empty"
                            @onkeydown="e => SearchOnEnterAsync(e, add, search)" />
@@ -306,11 +325,11 @@
         public bool Filtering => !string.IsNullOrWhiteSpace(ChildFilter);
         public List<CloudScope> ChildMatches => ChildScopes.Where(s => s.Matches(ChildFilter)).ToList();
 
-        /// <summary>The pick list holds search results from every subscription, not one subscription's children.</summary>
+        /// <summary>The pick list holds search results from everywhere you can see, not one top-level scope's children.</summary>
         public bool Searched { get; set; }
         public string SearchText { get; set; } = "";
 
-        /// <summary>While filtering or searching, only a picked match can be added, never the whole subscription by accident.</summary>
+        /// <summary>While filtering or searching, only a picked match can be added, never the whole top-level scope by accident.</summary>
         public bool CanAdd => (Top is not null && !Filtering) || !string.IsNullOrEmpty(ChildId);
         public Explanation? Problem { get; set; }
     }
@@ -513,7 +532,7 @@
         }
         catch (Exception ex)
         {
-            add.Problem = Explanations.Explain(ex, parent is null ? "Listing subscriptions" : "Listing resource groups", add.Provider, parent?.Id);
+            add.Problem = Explanations.Explain(ex, $"Listing {(parent is null ? discovery.TopScopesName : discovery.ChildScopesName ?? "scopes")}", add.Provider, parent?.Id);
         }
         finally
         {

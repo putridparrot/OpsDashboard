@@ -3,6 +3,7 @@ using k8s.Autorest;
 using OpsDashboard.Core.Explanations;
 using OpsDashboard.Core.Model;
 using OpsDashboard.Core.Providers;
+using OpsDashboard.Plugins.Kubernetes.Clusters;
 
 namespace OpsDashboard.Plugins.Kubernetes;
 
@@ -71,7 +72,7 @@ public static class KubeErrors
                 "Kubernetes RBAC doesn't allow this",
                 $"You reached the cluster{(p.Target is null ? "" : $" {p.Target}")}, but your identity has no Kubernetes role that allows reading this. {FirstSentence(p.Message)}",
                 [
-                    "Ask for a read-only role: on AKS, \"Azure Kubernetes Service RBAC Reader\"; otherwise a binding to the built-in \"view\" ClusterRole.",
+                    ReadRole(p),
                     "Or limit the watched namespaces to ones you can read (Kubernetes → Namespaces).",
                 ],
                 $"kubectl --context {Context(p)} auth can-i --list")),
@@ -81,8 +82,8 @@ public static class KubeErrors
             p => new Explanation("k8s.unauthorized",
                 "The cluster rejected your sign-in",
                 "The API server didn't accept your token. Your sign-in may have expired, be for a different tenant, or the cluster may not trust your identity provider.",
-                ["Sign in again with your cloud CLI.", "Check kubectl works for this cluster."],
-                $"kubectl --context {Context(p)} get namespaces")),
+                SignInSteps(p),
+                SignInCommand(p))),
 
         new PatternRule("k8s.exec-plugin", Order,
             p => p.IsProvider(Provider) && (p.MessageContains("kubelogin") || p.MessageContains("gke-gcloud-auth-plugin")
@@ -90,7 +91,7 @@ public static class KubeErrors
             p => new Explanation("k8s.exec-plugin",
                 "Credential plugin not found",
                 "This kubeconfig context gets its token from a credential plugin (kubelogin, aws, gke-gcloud-auth-plugin…) that isn't installed or isn't on the PATH.",
-                ["Install the plugin your context uses, or check kubectl works for it."],
+                [PluginInstall(p), "Then check kubectl works for this context."],
                 $"kubectl config view --minify --context {Context(p)}")),
 
         new PatternRule("k8s.certificate", Order,
@@ -109,6 +110,42 @@ public static class KubeErrors
                 ["Connect to the VPN or network that can reach it, then refresh."],
                 $"kubectl --context {Context(p)} cluster-info")),
     ];
+
+    private static string ReadRole(ProblemContext p) => ClusterClouds.Of(Context(p)) switch
+    {
+        ClusterCloud.Eks => "Ask for the AmazonEKSViewPolicy access policy on your role's access entry in the EKS cluster, or a binding to the built-in \"view\" ClusterRole.",
+        ClusterCloud.Gke => "Ask for the Kubernetes Engine Viewer role (roles/container.viewer) on the project, or a binding to the built-in \"view\" ClusterRole.",
+        _ => "Ask for a read-only role: on AKS, \"Azure Kubernetes Service RBAC Reader\"; on EKS, the AmazonEKSViewPolicy access policy; on GKE, Kubernetes Engine Viewer; otherwise a binding to the built-in \"view\" ClusterRole.",
+    };
+
+    private static IReadOnlyList<string> SignInSteps(ProblemContext p) => ClusterClouds.Of(Context(p)) switch
+    {
+        ClusterCloud.Eks =>
+        [
+            "Check the command below shows the account and role you expect, using the profile this context uses. If it fails, sign in again (aws sso login).",
+            "If the role is right, the cluster doesn't know it: being able to see a cluster in AWS doesn't let you in. Ask for an EKS access entry for the role (or a mapping in the older aws-auth config map).",
+        ],
+        ClusterCloud.Gke =>
+        [
+            "Check the command below shows the right active account. If it doesn't, sign in again (gcloud auth login).",
+            "Check kubectl works for this cluster.",
+        ],
+        _ => ["Sign in again with your cloud CLI.", "On EKS, also check your AWS role has an access entry in the cluster.", "Check kubectl works for this cluster."],
+    };
+
+    private static string SignInCommand(ProblemContext p) => ClusterClouds.Of(Context(p)) switch
+    {
+        ClusterCloud.Eks => "aws sts get-caller-identity",
+        ClusterCloud.Gke => "gcloud auth list",
+        _ => $"kubectl --context {Context(p)} get namespaces",
+    };
+
+    private static string PluginInstall(ProblemContext p) => ClusterClouds.Of(Context(p)) switch
+    {
+        ClusterCloud.Eks => "Install the AWS CLI (EKS contexts run aws for their token), and check it's on the PATH this app starts with.",
+        ClusterCloud.Gke => "Install the plugin: gcloud components install gke-gcloud-auth-plugin. Check it's on the PATH this app starts with.",
+        _ => "Install the plugin your context uses, and check it's on the PATH this app starts with.",
+    };
 
     private static string FirstSentence(string message) =>
         message.Split(" [context:")[0] is { Length: > 0 } m ? $"The server said: {m}" : "";

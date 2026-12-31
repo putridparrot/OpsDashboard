@@ -36,6 +36,43 @@ public sealed class ExplainerTests
         Assert.Empty(why.Notes);
     }
 
+    [Theory]
+    [InlineData("aws sso login --profile dev", "IAM Identity Center", "https://docs.aws.amazon.com/cli/latest/reference/sso/login.html")]
+    [InlineData("aws --profile dev sts get-caller-identity", "which AWS account and role", "https://docs.aws.amazon.com/cli/latest/reference/sts/get-caller-identity.html")]
+    [InlineData("aws eks update-kubeconfig --name shop --region eu-west-2", "kubectl context for the EKS cluster", "https://docs.aws.amazon.com/cli/latest/reference/eks/update-kubeconfig.html")]
+    [InlineData("gcloud auth list", "accounts gcloud is signed in with", "https://cloud.google.com/sdk/gcloud/reference/auth/list")]
+    [InlineData("gcloud container clusters get-credentials shop --zone europe-west2-a", "kubectl context for the GKE cluster", "https://cloud.google.com/sdk/gcloud/reference/container/clusters/get-credentials")]
+    public void Aws_and_gcloud_commands_are_explained(string command, string summary, string url)
+    {
+        var why = CommandExplainer.Explain(command);
+
+        Assert.Contains(summary, why.Summary);
+        Assert.Equal(url, Assert.Single(why.Links).Url);
+        Assert.DoesNotContain(why.Parts, p => p.Meaning == "an option for this command");
+    }
+
+    [Fact]
+    public void Aws_and_gcloud_flags_and_names_are_explained()
+    {
+        var gcloud = CommandExplainer.Explain("gcloud container clusters get-credentials shop --project=p1 --internal-ip");
+        Assert.Equal(["gcloud container clusters get-credentials", "shop", "--project p1", "--internal-ip"], gcloud.Parts.Select(p => p.Text));
+
+        var aws = CommandExplainer.Explain("aws eks describe-cluster --name $(aws eks list-clusters --query clusters[0])");
+        Assert.Contains("names of the EKS clusters", Assert.Single(aws.Nested).Explanation.Summary);
+    }
+
+    [Theory]
+    [InlineData("aws s3 ls", "aws s3 ls")]
+    [InlineData("gcloud run services list", "gcloud run services list")]
+    [InlineData("aws", "aws")]
+    public void Unknown_aws_and_gcloud_commands_are_described_generically(string command, string text)
+    {
+        var why = CommandExplainer.Explain(command);
+
+        Assert.Equal(text, why.Parts[0].Text);
+        Assert.Empty(why.Links);
+    }
+
     [Fact]
     public void Kubectl_kinds_and_type_name_targets_are_described()
     {

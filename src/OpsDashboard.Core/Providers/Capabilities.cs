@@ -47,6 +47,12 @@ public interface IScopeDiscovery
 
     /// <summary>The CLI command that shows this scope, for "see it yourself".</summary>
     string ShowScopeCommand(CloudScope scope);
+
+    /// <summary>What its top-level scopes are called, in the plural, e.g. "subscriptions".</summary>
+    string TopScopesName => "scopes";
+
+    /// <summary>What can be picked inside one of them, e.g. "groups, clusters and telemetry"; null when there's nothing beneath.</summary>
+    string? ChildScopesName => null;
 }
 
 public sealed record ResourceQuery(string? Text = null, string? Type = null, int MaxResults = 1000)

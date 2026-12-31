@@ -58,6 +58,10 @@ public sealed class AzureScopeDiscovery(ArmClient arm) : IScopeDiscovery, IScope
 
     public string Provider => ProviderNames.Azure;
 
+    public string TopScopesName => "subscriptions";
+
+    public string? ChildScopesName => "groups, clusters and telemetry";
+
     public async Task<IReadOnlyList<CloudScope>> ListScopesAsync(CloudScope? parent, CancellationToken cancellationToken)
     {
         var scopes = new List<CloudScope>();
