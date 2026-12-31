@@ -12,6 +12,8 @@ public sealed class InventoryPlugin : IOpsPlugin
 
     public string Description => "Search every resource across your selected environments and clouds.";
 
+    public string Group => PluginGroups.Platform;
+
     public IReadOnlyList<NavItem> NavItems { get; } = [new("Resources", "resources", "Server", 50)];
 
     public void ConfigureServices(IServiceCollection services)

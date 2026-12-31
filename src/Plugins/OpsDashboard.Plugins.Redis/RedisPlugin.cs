@@ -20,6 +20,8 @@ public sealed class RedisPlugin : IOpsPlugin
 
     public string Description => "Redis caches and SignalR services: settings, metrics, problems and who uses them; a read-only look inside Redis (INFO, slow commands, clients, backplane hubs, key-space summary) when you connect.";
 
+    public string Group => PluginGroups.Platform;
+
     public IReadOnlyList<NavItem> NavItems { get; } =
     [
         new("Redis", "redis", "Database", 50),

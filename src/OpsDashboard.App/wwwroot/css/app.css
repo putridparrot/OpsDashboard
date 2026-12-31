@@ -60,6 +60,10 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 .od-nav .fluent-nav-menu .fluent-nav-item .fluent-nav-text { margin-inline-start: 16px; }
 .od-nav .fluent-nav-menu .fluent-nav-item .active .fluent-nav-text { font-weight: 600; }
 .od-nav .fluent-nav-menu .fluent-nav-item .active .positioning-region::before { left: 0; top: 10px; margin: 0; width: 4px; height: 20px; border-radius: 2px; }
+.od-nav-group { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 32px; margin: 10px 0 0; padding: 0 8px 0 10px; font: inherit; font-size: 12px; font-weight: 600; color: var(--od-muted); background: none; border: 0; border-radius: 4px; cursor: pointer; text-align: left; }
+.od-nav-group:hover { background: var(--od-code-bg); color: var(--od-text); }
+.od-nav-group:focus-visible { outline: 2px solid var(--od-accent); outline-offset: -2px; }
+.od-nav-end { height: 1px; margin: 10px 10px 8px; background: var(--od-border); }
 .od-brand { font-weight: 600; font-size: 16px; color: inherit; text-decoration: none; }
 .od-main { flex: 1 1 auto; overflow-y: auto; padding: 20px 28px 48px; min-width: 0; }
 .od-main section { margin-top: 24px; }
@@ -224,13 +228,25 @@ code { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; font-siz
 :root[data-theme="dark"] .od-log-c6 { --od-log: #f1707b; } :root[data-theme="dark"] .od-log-c7 { --od-log: #d9a978; }
 
 /* Plugins */
-.od-plugins { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; margin-top: 20px; }
+.od-plugins { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; margin-top: 8px; align-items: start; }
 .od-plugin { border: 1px solid var(--od-border); border-radius: 6px; padding: 14px 16px; }
 .od-plugin.off { opacity: .7; }
 .od-plugin-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .od-plugin-head h2 { margin: 0 0 2px; }
 .od-plugin-state { display: flex; align-items: center; gap: 8px; }
 .od-plugin > p { margin: 10px 0; }
+.od-restart { margin: 12px 0 0; padding: 8px 12px; border-left: 3px solid var(--od-info); background: var(--od-panel); border-radius: 0 4px 4px 0; }
+.od-parts { margin: 10px 0; }
+.od-parts summary { cursor: pointer; color: var(--od-accent); }
+.od-parts li { margin: 0; }
+.od-parts label { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; cursor: pointer; }
+.od-menu-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 16px; align-items: start; }
+.od-main .od-menu-group { margin: 0; border: 1px solid var(--od-border); border-radius: 6px; padding: 10px 14px; }
+.od-menu-group header, .od-menu-group li { display: flex; align-items: center; gap: 4px; }
+.od-menu-group header .od-input { flex: 1; min-width: 0; font-weight: 600; border-color: transparent; padding-left: 4px; }
+.od-menu-group header .od-input:hover, .od-menu-group header .od-input:focus { border-color: var(--od-border); }
+.od-menu-group li label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.od-menu-group .od-select { width: 11rem; }
 .od-contributions { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--od-border); }
 
 /* Start-up splash, shown until Blazor renders (markup in each host's index.html). */

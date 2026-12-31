@@ -114,10 +114,15 @@ public sealed class SnapshotService(
 
     private async Task<(IReadOnlyList<CostLine>, IReadOnlyList<BlindSpot>)> CostAsync(EnvironmentDefinition environment, CancellationToken cancellationToken)
     {
+        // No cloud here reports cost, or it's switched off: nothing the app fails to see.
+        var providers = _costs.Where(p => environment.ScopesFor(p.Provider).Count > 0).ToList();
+        if (providers.Count == 0)
+            return ([], []);
+
         var today = Today;
         var from = today.AddDays(-CostDays) is var back && back < new DateOnly(today.Year, today.Month, 1) ? back : new DateOnly(today.Year, today.Month, 1);
         var gathered = await ProviderFanOut.ListAsync(
-            [environment], _costs.Where(p => environment.ScopesFor(p.Provider).Count > 0).ToList(), p => p.Provider, p => p.SourceName, "cost",
+            [environment], providers, p => p.Provider, p => p.SourceName, "cost",
             (p, scopes, ct) => p.GetDailyAsync(scopes, from, today, ct), (line, _) => line, explanations, cancellationToken);
         return (gathered.Items, gathered.BlindSpots);
     }

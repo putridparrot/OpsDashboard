@@ -45,6 +45,25 @@ public sealed class FindingService(FindingStore store, TimeProvider time, Settin
         Changed?.Invoke();
     }
 
+    /// <summary>
+    /// Clears findings whose check isn't there any more because its plugin, or that part of it, was switched off: nothing would ever
+    /// update them. They reopen if it's switched on again and still reports them. Does nothing if auto-clear is off.
+    /// </summary>
+    public void ClearWithoutCheck(IReadOnlyCollection<string> checkIds)
+    {
+        if (settings?.Current.Findings.AutoClear == false)
+            return;
+        var now = time.GetUtcNow();
+        var orphans = store.All()
+            .Where(f => f.Status is FindingStatus.Open or FindingStatus.Muted && !checkIds.Contains(f.CheckId))
+            .Select(f => f with { Status = FindingStatus.Cleared, StatusChangedAt = now })
+            .ToList();
+        if (orphans.Count == 0)
+            return;
+        store.Save(orphans);
+        Changed?.Invoke();
+    }
+
     public void Mute(string key) => SetStatus(key, FindingStatus.Muted);
 
     public void Resolve(string key) => SetStatus(key, FindingStatus.Resolved);

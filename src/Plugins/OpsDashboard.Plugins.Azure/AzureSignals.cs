@@ -3,6 +3,7 @@ using System.Net;
 using System.Text.Json;
 using OpsDashboard.Core.Explanations;
 using OpsDashboard.Core.Model;
+using OpsDashboard.Core.Plugins;
 using OpsDashboard.Core.Providers;
 using OpsDashboard.Core.Signals;
 
@@ -12,17 +13,20 @@ namespace OpsDashboard.Plugins.Azure;
 /// Azure Monitor platform metrics for Signals: the limits that cause outages when reached (database CPU and storage,
 /// Cosmos DB RU, Redis memory, App Service plan CPU and memory, throttling, Key Vault capacity…). Reader is enough.
 /// </summary>
-public sealed class AzureMetricSignals(ResourceGraphClient graph, AzureScopeDiscovery discovery, ArmHttp http, ExplanationEngine explanations) : ISignalSource
+public sealed class AzureMetricSignals(ResourceGraphClient graph, AzureScopeDiscovery discovery, ArmHttp http, ExplanationEngine explanations, PluginCatalog plugins) : ISignalSource
 {
     private const int Parallel = 6;
     private const int MaxResources = 500;
+
+    /// <summary>Without the metrics of parts of the plugin that are switched off.</summary>
+    private readonly IReadOnlyList<MetricDefinition> _catalog = AzureMetricCatalog.For(part => plugins.IsPartOn("azure", part));
 
     /// <summary>Metrics a resource doesn't have (e.g. DTU on a vCore database), so they're asked for only once while the app runs.</summary>
     private readonly ConcurrentDictionary<string, bool> _absent = new(StringComparer.OrdinalIgnoreCase);
 
     public string Name => "Azure Monitor metrics";
 
-    public IReadOnlyList<SignalMetric> Metrics { get; } = AzureMetricCatalog.All
+    public IReadOnlyList<SignalMetric> Metrics { get; } = AzureMetricCatalog.For(part => plugins.IsPartOn("azure", part))
         .Select(m => new SignalMetric(m.SignalId, m.Title, m.Unit)
         {
             Description = $"{m.Description} {m.Reduce switch { MetricReduce.Sum => "Total", MetricReduce.Min => "Lowest", _ => "Peak" }} over the last 30 minutes, per resource.".Trim(),
@@ -48,7 +52,7 @@ public sealed class AzureMetricSignals(ResourceGraphClient graph, AzureScopeDisc
 
         var work = ArmHttp.Rows(pages)
             .Select(r => (Id: AzureFind.S(r, "id"), Type: AzureFind.S(r, "type")))
-            .SelectMany(r => AzureMetricCatalog.All.Where(m => m.ResourceType == r.Type).Select(m => (r.Id, Metric: m)))
+            .SelectMany(r => _catalog.Where(m => m.ResourceType == r.Type).Select(m => (r.Id, Metric: m)))
             .Where(w => !_absent.ContainsKey($"{w.Id}|{w.Metric.SignalId}"));
         var failures = new ConcurrentBag<(string Subject, string Reason)>();
         var samples = await Task.WhenAll(work.Select(async w =>

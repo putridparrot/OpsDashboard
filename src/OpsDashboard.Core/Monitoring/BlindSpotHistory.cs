@@ -100,6 +100,13 @@ public sealed class BlindSpotHistory(DocumentStore store)
 
     public void Record(CheckRun run) =>
         store.Set(Collection, run.CheckId, LongBlindSpotRules.Record(store.Get<CheckGaps>(Collection, run.CheckId), run));
+
+    /// <summary>Forgets checks that aren't there any more, so what they couldn't see isn't reported for ever.</summary>
+    public void Keep(IReadOnlyCollection<string> checkIds)
+    {
+        foreach (var gone in All().Where(g => !checkIds.Contains(g.CheckId)))
+            store.Delete(Collection, gone.CheckId);
+    }
 }
 
 /// <summary>Raises blind spots and check failures that have lasted a day, so a check that silently can't see isn't mistaken for "all fine".</summary>

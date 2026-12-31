@@ -1,0 +1,117 @@
+@* Arranges the plugins' pages in the menu: groups, order, and what's left out. Every change shows in the menu at once. *@
+@implements IDisposable
+@inject PluginCatalog Catalog
+@inject SettingsService Settings
+
+<p class="od-muted">Move pages between groups, or untick the ones you don't use. An unticked page only leaves the menu, and its checks still
+    run; to stop those, switch off the plugin or its part under Plugins.</p>
+
+<div class="od-menu-groups">
+    @for (var g = 0; g < _groups.Count; g++)
+    {
+        var group = _groups[g];
+        var (first, last) = (g == 0, g == _groups.Count - 1);
+        <section class="od-menu-group" @key="group.Name" aria-label="@group.Name">
+            <header>
+                <input class="od-input" value="@group.Name" aria-label="Group name" @onchange="e => Rename(group.Name, e)" />
+                <FluentButton Appearance="Appearance.Stealth" Title="@($"Move {group.Name} up")" Disabled="first" IconStart="@(new Icons.Regular.Size16.ArrowUp())" OnClick="() => Change((items, m) => MenuLayout.MoveGroup(items, m, group.Name, -1))" />
+                <FluentButton Appearance="Appearance.Stealth" Title="@($"Move {group.Name} down")" Disabled="last" IconStart="@(new Icons.Regular.Size16.ArrowDown())" OnClick="() => Change((items, m) => MenuLayout.MoveGroup(items, m, group.Name, 1))" />
+                @if (group.Pages.Count == 0)
+                {
+                    <FluentButton Appearance="Appearance.Stealth" Title="@($"Remove {group.Name}")" IconStart="@(new Icons.Regular.Size16.Delete())" OnClick="() => Change((items, m) => MenuLayout.RemoveEmptyGroup(items, m, group.Name))" />
+                }
+            </header>
+            @if (group.Pages.Count == 0)
+            {
+                <p class="od-muted od-small">Empty. Move a page here with the list beside it.</p>
+            }
+            <ul class="od-plain">
+                @for (var p = 0; p < group.Pages.Count; p++)
+                {
+                    var entry = group.Pages[p];
+                    var (top, bottom) = (p == 0, p == group.Pages.Count - 1);
+                    var href = entry.Item.Href;
+                    <li @key="href">
+                        <label class="@(entry.Hidden ? "od-muted" : "")">
+                            <input type="checkbox" checked="@(!entry.Hidden)" @onchange="e => Change((_, m) => MenuLayout.SetHidden(m, href, e.Value is not true))" />
+                            <FluentIcon Value="NavIcons.Resolve(entry.Item.Icon)" Color="Color.Neutral" />
+                            @entry.Item.Title
+                        </label>
+                        <select class="od-select" aria-label="@($"Group for {entry.Item.Title}")" value="@group.Name" @onchange="e => MoveTo(href, e)">
+                            @foreach (var option in _groups)
+                            {
+                                <option value="@option.Name">@option.Name</option>
+                            }
+                        </select>
+                        <FluentButton Appearance="Appearance.Stealth" Title="@($"Move {entry.Item.Title} up")" Disabled="top" IconStart="@(new Icons.Regular.Size16.ArrowUp())" OnClick="() => Change((items, m) => MenuLayout.MovePage(items, m, href, -1))" />
+                        <FluentButton Appearance="Appearance.Stealth" Title="@($"Move {entry.Item.Title} down")" Disabled="bottom" IconStart="@(new Icons.Regular.Size16.ArrowDown())" OnClick="() => Change((items, m) => MenuLayout.MovePage(items, m, href, 1))" />
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+</div>
+
+<form class="od-toolbar" @onsubmit="Add">
+    <input class="od-input" @bind="_newGroup" @bind:event="oninput" placeholder="New group, e.g. Messaging" aria-label="New group name" />
+    <FluentButton Type="ButtonType.Submit" IconStart="@(new Icons.Regular.Size16.Add())" Disabled="string.IsNullOrWhiteSpace(_newGroup)">Add group</FluentButton>
+    <FluentButton Appearance="Appearance.Lightweight" OnClick="() => Settings.Update(s => s.Menu = new MenuSettings())">Reset the menu</FluentButton>
+</form>
+@if (_problem is not null)
+{
+    <p class="od-bad" role="alert">@_problem</p>
+}
+
+@code {
+    private IReadOnlyList<MenuGroup> _groups = [];
+    private string? _newGroup;
+    private string? _problem;
+
+    protected override void OnInitialized()
+    {
+        Load();
+        Settings.Changed += OnChanged;
+    }
+
+    private void Load() => _groups = MenuLayout.Build(Catalog.NavItems, Settings.Current.Menu);
+
+    private void Change(Action<IEnumerable<NavItem>, MenuSettings> change)
+    {
+        _problem = null;
+        Settings.Update(s => change(Catalog.NavItems, s.Menu));
+    }
+
+    private void MoveTo(string href, ChangeEventArgs e) =>
+        Change((items, menu) => MenuLayout.MovePageTo(items, menu, href, e.Value?.ToString() ?? ""));
+
+    private void Rename(string from, ChangeEventArgs e)
+    {
+        var to = e.Value?.ToString() ?? "";
+        var renamed = true;
+        Change((items, menu) => renamed = MenuLayout.RenameGroup(items, menu, from, to));
+        if (!renamed)
+            _problem = Refusal(to);
+    }
+
+    private void Add()
+    {
+        var added = true;
+        var name = _newGroup ?? "";
+        Change((items, menu) => added = MenuLayout.AddGroup(items, menu, name));
+        if (added)
+            _newGroup = null;
+        else
+            _problem = Refusal(name);
+    }
+
+    private static string Refusal(string name) =>
+        string.IsNullOrWhiteSpace(name) ? "A group needs a name." : $"There's already a group called \"{name.Trim()}\".";
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        Load();
+        StateHasChanged();
+    });
+
+    public void Dispose() => Settings.Changed -= OnChanged;
+}

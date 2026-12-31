@@ -16,9 +16,9 @@ public sealed class CompositionTests : IDisposable
 
     public void Dispose() => _db.Dispose();
 
-    private ServiceProvider Build()
+    private ServiceProvider Build(params string[] offParts)
     {
-        var plugins = new PluginCatalog([new LoadedPlugin("azure", "Azure", "", typeof(AzurePlugin).Assembly, new AzurePlugin(), true)]);
+        var plugins = new PluginCatalog([new LoadedPlugin("azure", "Azure", "", typeof(AzurePlugin).Assembly, new AzurePlugin(), true)], offParts);
         return new ServiceCollection().AddLogging().AddOpsDashboardCore(_db, plugins).BuildServiceProvider();
     }
 
@@ -57,6 +57,34 @@ public sealed class CompositionTests : IDisposable
 
         var insights = services.GetRequiredService<ErrorInsightService>();
         Assert.Equal("Azure Cache for Redis", Assert.Single(insights.Diagnose("Timed out to c.redis.cache.windows.net:6380").Dependencies).Service);
+    }
+
+    [Fact]
+    public void Message_queues_can_be_off_while_the_rest_of_azure_is_on()
+    {
+        using var services = Build("azure/messaging");
+
+        Assert.Empty(services.GetServices<Core.Messaging.IMessagingProvider>());
+        Assert.NotEmpty(services.GetServices<Core.Pipelines.IPipelineProvider>());
+        var metrics = services.GetServices<Core.Signals.ISignalSource>().OfType<AzureMetricSignals>().Single().Metrics.Select(m => m.Id).ToList();
+        Assert.DoesNotContain(metrics, m => m.Contains("servicebus") || m.Contains("eventhub"));
+        Assert.Contains("metric.sql.cpu", metrics);
+    }
+
+    [Fact]
+    public void Every_part_can_be_off_and_names_something_azure_registers()
+    {
+        var plugin = new AzurePlugin();
+        var registered = new ServiceCollection();
+        plugin.ConfigureServices(registered);
+        Assert.All(plugin.Parts.SelectMany(p => p.Registers), t => Assert.Contains(registered, d => d.ServiceType == t || d.ImplementationType == t));
+
+        using var services = Build([.. plugin.Parts.Select(p => PluginPart.KeyOf(plugin.Id, p.Id))]);
+        Assert.NotEmpty(services.GetServices<IMonitorTask>());
+        Assert.NotNull(services.GetRequiredService<Core.Timeline.TimelineService>());
+        Assert.NotNull(services.GetRequiredService<Core.Digest.DigestService>());
+        Assert.Empty(services.GetRequiredService<PluginCatalog>().NavItems);
+        Assert.True(services.GetRequiredService<PluginCatalog>().IsSwitchedOff("Azure", typeof(Core.Providers.IKubernetesClusterProvider)));
     }
 
     [Fact]

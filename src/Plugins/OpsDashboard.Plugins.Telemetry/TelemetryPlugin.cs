@@ -21,11 +21,21 @@ public sealed class TelemetryPlugin : IOpsPlugin
         "Issues (exceptions grouped, new and regressed), Investigate one request end to end, support lookup, slowdowns against the week before, " +
         "service targets with error budgets, and telemetry that shouldn't be there. Read-only.";
 
+    public string Group => PluginGroups.Applications;
+
     public IReadOnlyList<NavItem> NavItems { get; } =
     [
         new("Issues", "issues", "Bug", 46),
         new("Investigate", "investigate", "Search", 47),
         new("Slowdowns", "performance", "TopSpeed", 48),
+    ];
+
+    public IReadOnlyList<PluginPart> Parts { get; } =
+    [
+        new("issues", "Issues", "Exceptions grouped by problem") { Registers = [typeof(IssueWatchCheck), typeof(IssuesDigest)], Pages = ["issues"] },
+        new("slowdowns", "Slowdowns", "Calls slower than the week before") { Registers = [typeof(SlowdownCheck)], Pages = ["performance"] },
+        new("targets", "Service target alerts", "Findings when a service uses up its error budget too fast") { Registers = [typeof(ServiceTargetCheck)] },
+        new("stray", "Stray telemetry", "Services reporting from a developer's machine or without a name") { Registers = [typeof(StrayTelemetryCheck)] },
     ];
 
     public void ConfigureServices(IServiceCollection services)

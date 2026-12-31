@@ -22,6 +22,8 @@ public sealed class DataPlugin : IOpsPlugin
         "Search indexes, indexer failures and saved searches with alerts; browse, preview and download files in storage, and get told when a folder " +
         "stops receiving new ones. Read-only.";
 
+    public string Group => PluginGroups.Platform;
+
     public IReadOnlyList<NavItem> NavItems { get; } =
     [
         new("Search", "search", "DatabaseSearch", 53),

@@ -22,11 +22,29 @@ public sealed class HealthPlugin : IOpsPlugin
         "Expiring secrets, certificates and credentials (dates only, never values), message queue backlogs and dead letters (counts only, " +
         "never messages) and background job runs. Read-only.";
 
+    public string Group => PluginGroups.Platform;
+
     public IReadOnlyList<NavItem> NavItems { get; } =
     [
-        new("Expiring soon", "expiry", "CalendarError", 49),
+        new("Expiring soon", "expiry", "CalendarError", 49) { Group = PluginGroups.Planning },
         new("Message queues", "messaging", "MailInbox", 50),
         new("Background jobs", "jobs", "ArrowRepeatAll", 51),
+    ];
+
+    public IReadOnlyList<PluginPart> Parts { get; } =
+    [
+        new("expiry", "Expiring soon", "Secrets, certificates and credentials about to expire")
+        {
+            Registers = [typeof(ExpiryCheck), typeof(ExpiryDigest)], Pages = ["expiry"],
+        },
+        new("messaging", "Message queues", "Backlogs and dead letters, from every cloud")
+        {
+            Registers = [typeof(MessagingCheck), typeof(MessagingSignals)], Pages = ["messaging"],
+        },
+        new("jobs", "Background jobs", "Pipeline and workflow runs that failed or stopped, from every cloud")
+        {
+            Registers = [typeof(BackgroundJobCheck), typeof(JobsDigest)], Pages = ["jobs"],
+        },
     ];
 
     public void ConfigureServices(IServiceCollection services)

@@ -1,5 +1,6 @@
 using OpsDashboard.Core.Explanations;
 using OpsDashboard.Core.Model;
+using OpsDashboard.Core.Plugins;
 using OpsDashboard.Core.Providers;
 
 namespace OpsDashboard.Plugins.Kubernetes.Clusters;
@@ -7,7 +8,7 @@ namespace OpsDashboard.Plugins.Kubernetes.Clusters;
 public sealed record ClusterList(IReadOnlyList<KubernetesCluster> Clusters, IReadOnlyList<BlindSpot> BlindSpots);
 
 /// <summary>Every cluster in the given environments, from whichever cluster providers their scopes need.</summary>
-public sealed class ClusterDirectory(IEnumerable<IKubernetesClusterProvider> providers, ExplanationEngine explanations, TimeProvider time)
+public sealed class ClusterDirectory(IEnumerable<IKubernetesClusterProvider> providers, ExplanationEngine explanations, TimeProvider time, PluginCatalog? plugins = null)
 {
     private static readonly TimeSpan CacheFor = TimeSpan.FromMinutes(2);
     private readonly IReadOnlyList<IKubernetesClusterProvider> _providers = providers.ToList();
@@ -31,6 +32,9 @@ public sealed class ClusterDirectory(IEnumerable<IKubernetesClusterProvider> pro
             .Select(async x =>
             {
                 var provider = _providers.FirstOrDefault(p => string.Equals(p.Provider, x.ProviderName, StringComparison.OrdinalIgnoreCase));
+                // Switched off on purpose, so not something the app fails to see.
+                if (provider is null && plugins?.IsSwitchedOff(x.ProviderName, typeof(IKubernetesClusterProvider)) == true)
+                    return (Clusters: (IReadOnlyList<KubernetesCluster>)[], BlindSpots: (IReadOnlyList<BlindSpot>)[]);
                 if (provider is null)
                 {
                     return (Clusters: (IReadOnlyList<KubernetesCluster>)[], BlindSpots: (IReadOnlyList<BlindSpot>)

@@ -16,10 +16,42 @@ public sealed class AzurePlugin : IOpsPlugin
 
     public string Description => "Signs in with your Azure CLI login; reads subscriptions, resources, AKS clusters, Service Health and Resource Health, runs KQL (Resource Graph, Log Analytics), and reads cost, AI Search and Blob storage. Read-only.";
 
+    public string Group => PluginGroups.Clouds;
+
     public IReadOnlyList<NavItem> NavItems { get; } =
     [
-        new("Azure status", "azure/status", "HeartPulse", 40),
-        new("Azure alerts", "azure/alerts", "AlertUrgent", 41),
+        new("Azure status", "azure/status", "HeartPulse", 40) { Group = "Azure" },
+        new("Azure alerts", "azure/alerts", "AlertUrgent", 41) { Group = "Azure" },
+    ];
+
+    public const string MessagingPart = "messaging";
+    public const string RedisPart = "redis";
+
+    public IReadOnlyList<PluginPart> Parts { get; } =
+    [
+        new("status", "Azure status", "Service issues, maintenance, advisories and resource health") { Registers = [typeof(IServiceHealthProvider)], Pages = ["azure/status"] },
+        new("alerts", "Azure alerts", "What Azure Monitor's own alert rules raised") { Registers = [typeof(IAlertProvider)], Pages = ["azure/alerts"] },
+        new("telemetry", "Application Insights", "Services map, issues, investigations, slowdowns and releases")
+        {
+            Registers = [typeof(Core.Services.IServiceMapProvider), typeof(Core.Telemetry.ITelemetryProvider)],
+        },
+        new("kubernetes", "AKS clusters", "Clusters in your subscriptions, and what Container Insights recorded")
+        {
+            Registers = [typeof(IKubernetesClusterProvider), typeof(IClusterMonitoringProvider)],
+        },
+        new(MessagingPart, "Message queues", "Service Bus queues and subscriptions, and the Service Bus and Event Hubs signals") { Registers = [typeof(Core.Messaging.IMessagingProvider)] },
+        new("jobs", "Background jobs", "Data Factory pipelines and Logic Apps") { Registers = [typeof(Core.Pipelines.IPipelineProvider)] },
+        new("expiry", "Key Vault and app registrations", "Expiry dates of secrets, certificates and credentials") { Registers = [typeof(Core.Expiry.IExpiryProvider)] },
+        new(RedisPart, "Redis", "Azure Cache for Redis, and its signals") { Registers = [typeof(ICacheProvider)] },
+        new("signalr", "SignalR", "Azure SignalR Service") { Registers = [typeof(IRealtimeProvider)] },
+        new("search", "AI Search", "Search indexes and indexers") { Registers = [typeof(Core.Data.ISearchProvider)] },
+        new("files", "Blob storage", "Files in storage accounts") { Registers = [typeof(Core.Data.IBlobProvider)] },
+        new("cost", "Cost", "Daily cost from Cost Management") { Registers = [typeof(Core.Snapshots.ICostProvider)] },
+        new("deployments", "App Service deployments", "Deployment history of Web Apps and Function Apps") { Registers = [typeof(Core.Releases.IDeploymentHistoryProvider)] },
+        new("devops", "Azure DevOps", "Builds, commits, pull requests and work items in a release") { Registers = [typeof(Core.Releases.ICiProvider)] },
+        new("changes", "Change history", "Resource, App Configuration and Key Vault changes on the Timeline") { Registers = [typeof(AzureResourceChanges), typeof(AzureConfigChanges)] },
+        new("metrics", "Azure Monitor signals", "Database, storage, App Service and other metrics") { Registers = [typeof(AzureMetricSignals)] },
+        new("limits", "Azure limit signals", "Quotas per region and node pools near their maximum") { Registers = [typeof(AzureLimitSignals)] },
     ];
 
     public void ConfigureServices(IServiceCollection services)

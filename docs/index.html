@@ -8,6 +8,8 @@
 <meta property="og:title" content="Ops Dashboard">
 <meta property="og:description" content="See what's wrong in your cloud, and why. A read-only desktop dashboard for Azure and Kubernetes.">
 <meta property="og:type" content="website">
+<meta property="og:image" content="https://putridparrot.github.io/OpsDashboard/img/services-light.webp">
+<meta property="og:image:alt" content="The services map, with a failing payments service">
 <meta property="og:url" content="https://putridparrot.github.io/OpsDashboard/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
@@ -76,12 +78,28 @@ nav .home{display:flex;align-items:center;gap:10px;font-weight:650;margin-right:
 .lead{color:var(--muted);margin-top:14px;font-size:18px}
 
 .asks{background:var(--panel)}
-.ask{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:16px 48px;padding:32px 0;border-top:1px solid var(--line)}
+.ask{padding:40px 0;border-top:1px solid var(--line)}
 .ask:first-of-type{margin-top:40px}
-.ask>h3{font-size:25px}
-.ask dl{margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 32px}
+.ask>h3{font-size:27px;margin-bottom:20px}
+.yours{margin-top:40px}
 dt{font-weight:650}
 dd{margin:2px 0 0;color:var(--muted);font-size:16px}
+
+/* Features on the left, the chosen one's picture on the right (radio buttons, so it needs no script) */
+.views{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);grid-template-rows:repeat(4,auto) 1fr;gap:4px 40px}
+.view{display:contents}
+.txt{grid-column:1;display:block;padding:12px 16px;border-left:4px solid transparent;border-radius:0 6px 6px 0}
+.txt b{display:block;font-weight:650}
+.txt span{display:block;color:var(--muted);font-size:16px}
+label.txt{cursor:pointer;border-left-color:var(--line)}
+label.txt:hover b{text-decoration:underline}
+.txt input{position:absolute;opacity:0;pointer-events:none}
+label.txt:has(:checked){border-left-color:var(--link);background:light-dark(#0f5fa814,#7dbcff1f)}
+label.txt:has(:focus-visible){outline:3px solid var(--link);outline-offset:2px}
+.view figure{display:none;grid-column:2;grid-row:1/-1;margin:0}
+.view:has(:checked) figure{display:block}
+figure a{display:block}
+figure img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 28px #0002}
 
 .trust{background:var(--blue);color:#fff}
 .trust .lead,.trust dd{color:#dcebf8}
@@ -105,14 +123,18 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px}
 footer span{margin-right:auto}
 
 @media(max-width:900px){
-  .intro,.body,.ask,.steps{grid-template-columns:minmax(0,1fr)}
+  .intro,.body,.steps{grid-template-columns:minmax(0,1fr)}
   .why{border-left:0;border-top:1px solid var(--line);min-height:0}
+  .views{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:none;gap:32px}
+  .view{display:block}.view figure{display:block;margin-top:12px}
+  .views .txt,.views label.txt:has(:checked){padding:0;border:0;background:none;cursor:auto}
+  .wide,.txt input{display:none}label.txt:hover b{text-decoration:none}
   .story{grid-template-columns:minmax(0,1fr);margin-left:8px}
   .story li{border-top:0;border-left:4px solid var(--h,var(--line));padding:0 0 28px 24px}
   .story li::before{top:4px;left:-11px}
 }
 @media(max-width:600px){
-  .ask dl,.trust dl{grid-template-columns:minmax(0,1fr)}
+  .trust dl{grid-template-columns:minmax(0,1fr)}
   nav{column-gap:15px}nav a:not(.home){font-size:14px}nav .home{width:100%}
   thead{display:none}tr{display:block;padding-block:14px;border-bottom:1px solid var(--line)}
   tbody th,td{display:block;width:auto;border:0;padding:2px 0}
@@ -125,7 +147,7 @@ footer span{margin-right:auto}
 <header class="hero"><div class="wrap">
   <nav aria-label="Main">
     <a class="home" href="#top" id="top"><img src="favicon.svg" width="28" height="28" alt="">Ops Dashboard</a>
-    <a href="#features">Features</a><a href="#access">Access</a><a href="#clouds">Clouds</a><a href="#start">Get started</a>
+    <a href="#features">Features</a><a href="#yours">Make it yours</a><a href="#access">Access</a><a href="#clouds">Clouds</a><a href="#start">Get started</a>
     <a href="https://github.com/putridparrot/OpsDashboard">GitHub</a>
   </nav>
   <div class="intro">
@@ -169,28 +191,56 @@ footer span{margin-right:auto}
 
 <section class="band asks" id="features"><div class="wrap">
   <h2>Four questions it answers</h2>
-  <div class="ask"><h3>What's wrong right now?</h3><dl>
-    <div><dt>Findings</dt><dd>Background checks keep one tidy list. Repeats are merged, and problems that stop are cleared.</dd></div>
-    <div><dt>Services map</dt><dd>Every service, the calls between them and the health of each, from Application Insights.</dd></div>
-    <div><dt>Kubernetes</dt><dd>Crash loops, out-of-memory kills, stuck rollouts and broken routes explained, with live logs across clusters.</dd></div>
-    <div><dt>Issues and slowdowns</dt><dd>Exceptions grouped by problem, and calls slower than their own 7-day normal.</dd></div>
-  </dl></div>
-  <div class="ask"><h3>What changed?</h3><dl>
-    <div><dt>Timeline</dt><dd>Releases, rollouts, configuration edits, alerts and outages in one place.</dd></div>
-    <div><dt>Releases</dt><dd>What runs where, and whether the new version made failures or response times worse.</dd></div>
-    <div><dt>Snapshots and cost</dt><dd>Compare an environment with how it was, and spot a resource group whose daily cost jumped.</dd></div>
-    <div><dt>Daily digest</dt><dd>What happened since yesterday, ready to copy or post to Teams.</dd></div>
-  </dl></div>
-  <div class="ask"><h3>Is it me, or the cloud?</h3><dl>
-    <div><dt>Azure status</dt><dd>Service issues, maintenance and advisories that affect your own subscriptions.</dd></div>
-    <div><dt>Public status</dt><dd>AWS, Google Cloud and Cloudflare, for the regions and services you follow. No account needed.</dd></div>
-  </dl></div>
-  <div class="ask"><h3>What will break next?</h3><dl>
-    <div><dt>Expiring soon</dt><dd>Secrets, certificates and app registrations, flagged 30 days ahead.</dd></div>
-    <div><dt>Queues and jobs</dt><dd>Dead letters, growing backlogs, and jobs that failed or quietly stopped running.</dd></div>
-    <div><dt>Signals</dt><dd>Numbers tracked over time, with an estimate of when each will reach its limit.</dd></div>
-    <div><dt>Blind spots</dt><dd>If something couldn't be checked, the app says so. No data is never shown as "all fine".</dd></div>
-  </dl></div>
+  <p class="lead">These are pictures of the real app, watching a made-up shop on the day payments broke. <span class="wide">Choose a feature to see its page. </span>Select a picture to see it full size.</p>
+  <div class="ask"><h3>What's wrong right now?</h3>
+  <div class="views" role="group" aria-label="What's wrong right now?">
+    <div class="view"><label class="txt"><input type="radio" name="wrong" checked><b>Findings</b><span>Background checks keep one tidy list, worst first. Repeats are merged, and problems that stop are cleared.</span></label>
+      <figure><a href="img/findings-light.webp"><picture><source srcset="img/findings-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/findings-light.webp" width="1680" height="1200" loading="lazy" alt="The Findings page, worst first. One is open: payments-api 2.4.1 made things worse, with failures up from 0.1% to 12%, and a box explaining why."></picture></a></figure></div>
+    <div class="view"><label class="txt"><input type="radio" name="wrong"><b>Services map</b><span>Every service, the calls between them and the health of each, from Application Insights.</span></label>
+      <figure><a href="img/services-light.webp"><picture><source srcset="img/services-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/services-light.webp" width="1680" height="1200" loading="lazy" alt="The Services page: a map from storefront through orders-api, which is degraded, to payments-api, which is failing 12% of its calls."></picture></a></figure></div>
+    <div class="view"><label class="txt"><input type="radio" name="wrong"><b>Kubernetes</b><span>Crash loops, out-of-memory kills, stuck rollouts and broken routes explained, with live logs across clusters.</span></label>
+      <figure><a href="img/kubernetes-light.webp"><picture><source srcset="img/kubernetes-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/kubernetes-light.webp" width="1680" height="1200" loading="lazy" alt="The Kubernetes page: two payments-api pods are crash looping, each with the usual causes in plain English."></picture></a></figure></div>
+    <div class="view"><label class="txt"><input type="radio" name="wrong"><b>Issues and slowdowns</b><span>Exceptions grouped by problem, with what's new and what's climbing. Another page lists calls slower than their own 7-day normal.</span></label>
+      <figure><a href="img/issues-light.webp"><picture><source srcset="img/issues-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/issues-light.webp" width="1680" height="1200" loading="lazy" alt="The Issues page: a new SqlException in payments-api and a climbing HttpRequestException in orders-api, with counts and users affected."></picture></a></figure></div>
+  </div></div>
+  <div class="ask"><h3>What changed?</h3>
+  <div class="views" role="group" aria-label="What changed?">
+    <div class="view"><label class="txt"><input type="radio" name="changed" checked><b>Timeline</b><span>Releases, rollouts, configuration edits, alerts and outages in one place, with the likely causes picked out.</span></label>
+      <figure><a href="img/timeline-light.webp"><picture><source srcset="img/timeline-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/timeline-light.webp" width="1680" height="1200" loading="lazy" alt="The Timeline page: the first sign of trouble, then the changes just before it. The payments-api 2.4.1 release was 6 minutes earlier."></picture></a></figure></div>
+    <div class="view"><label class="txt"><input type="radio" name="changed"><b>Releases</b><span>What runs where, and whether the new version made failures or response times worse.</span></label>
+      <figure><a href="img/releases-light.webp"><picture><source srcset="img/releases-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/releases-light.webp" width="1680" height="1200" loading="lazy" alt="The Releases page: payments-api 2.4.1 is marked worse, with response times up from 140 ms to 940 ms. storefront 5.0.4 is healthy."></picture></a></figure></div>
+    <div class="view"><label class="txt"><input type="radio" name="changed"><b>Snapshots and cost</b><span>Compare an environment with how it was, and spot a resource group whose daily cost jumped.</span></label>
+      <figure><a href="img/cost-light.webp"><picture><source srcset="img/cost-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/cost-light.webp" width="1680" height="1200" loading="lazy" alt="The cost page: a warning that shop-rg is up 52%, over a chart of daily cost where SQL Database jumps."></picture></a></figure></div>
+    <div class="view"><label class="txt"><input type="radio" name="changed"><b>Daily digest</b><span>What happened since yesterday, ready to copy or post to Teams.</span></label>
+      <figure><a href="img/digest-light.webp"><picture><source srcset="img/digest-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/digest-light.webp" width="1680" height="1200" loading="lazy" alt="The Digest page: 12 findings that are new or back since yesterday, each with its severity and time."></picture></a></figure></div>
+  </div></div>
+  <div class="ask"><h3>Is it me, or the cloud?</h3>
+  <div class="views" role="group" aria-label="Is it me, or the cloud?">
+    <div class="view"><label class="txt"><input type="radio" name="cloud" checked><b>Azure status</b><span>Service issues, maintenance and advisories that affect your own subscriptions.</span></label>
+      <figure><a href="img/status-light.webp"><picture><source srcset="img/status-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/status-light.webp" width="1680" height="1200" loading="lazy" alt="The Azure status page: no active service issues, one planned SQL Database maintenance in UK South and one advisory."></picture></a></figure></div>
+    <div class="txt plain"><b>Public status</b><span>AWS, Google Cloud and Cloudflare each have a page too, for the regions and services you follow. No account needed.</span></div>
+  </div></div>
+  <div class="ask"><h3>What will break next?</h3>
+  <div class="views" role="group" aria-label="What will break next?">
+    <div class="view"><label class="txt"><input type="radio" name="next" checked><b>Expiring soon</b><span>Secrets, certificates and app registrations, flagged 30 days ahead.</span></label>
+      <figure><a href="img/expiry-light.webp"><picture><source srcset="img/expiry-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/expiry-light.webp" width="1680" height="1200" loading="lazy" alt="The Expiring soon page: one expired app registration secret, a certificate due within 7 days and two secrets due within 30. A blind spot names a key vault it couldn't read, and the role it needs."></picture></a></figure></div>
+    <div class="view"><label class="txt"><input type="radio" name="next"><b>Queues and jobs</b><span>Dead letters, growing backlogs, and jobs that failed or quietly stopped running.</span></label>
+      <figure><a href="img/queues-light.webp"><picture><source srcset="img/queues-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/queues-light.webp" width="1680" height="1200" loading="lazy" alt="The Message queues page: payment-retries has 128 dead letters and 4,210 messages waiting, and image-resize is 86% full."></picture></a></figure></div>
+    <div class="view"><label class="txt"><input type="radio" name="next"><b>Signals</b><span>Numbers tracked over time, with an estimate of when each will reach its limit.</span></label>
+      <figure><a href="img/signals-light.webp"><picture><source srcset="img/signals-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/signals-light.webp" width="1680" height="1200" loading="lazy" alt="The Signals page: the orders-db database is 88.4% full and, at this rate, will be full in 9 days."></picture></a></figure></div>
+    <div class="txt plain"><b>Blind spots</b><span>If something couldn't be checked, the app says so. No data is never shown as "all fine".</span></div>
+  </div></div>
+</div></section>
+
+<section class="band" id="yours"><div class="wrap">
+  <h2>Keep only what you use</h2>
+  <p class="lead">Run your apps on Azure but your queues somewhere else? Leave Azure on and switch off its message queues.</p>
+  <div class="yours"><div class="views" role="group" aria-label="Ways to make the app yours">
+    <div class="view"><label class="txt"><input type="radio" name="yours" checked><b>Switch off a plugin, or part of one</b><span>Azure comes in 17 parts, from Service Bus to cost. A part you switch off isn't read or checked after a restart, and its old findings are cleared.</span></label>
+      <figure><a href="img/parts-light.webp"><picture><source srcset="img/parts-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/parts-light.webp" width="1680" height="1200" loading="lazy" alt="The Azure plugin with its parts as tick boxes. Message queues is unticked; Azure status, alerts, Redis, cost and the rest are ticked."></picture></a></figure></div>
+    <div class="view"><label class="txt"><input type="radio" name="yours"><b>Arrange the menu</b><span>Pages come grouped by cloud and by job. Move them, make your own groups, fold a group away or hide a page.</span></label>
+      <figure><a href="img/menu-light.webp"><picture><source srcset="img/menu-dark.webp" media="(prefers-color-scheme:dark)"><img src="img/menu-light.webp" width="1680" height="1200" loading="lazy" alt="The Arrange the menu tab. A group called Every day, with Services, Kubernetes and Live logs, comes first; Azure, AWS, Google Cloud and Cloudflare each have a group below."></picture></a></figure></div>
+  </div></div>
 </div></section>
 
 <section class="band trust" id="access"><div class="wrap">
@@ -286,6 +336,9 @@ dotnet run --project src/OpsDashboard.Desktop.CrossPlatform</pre><button type="b
     const g = e.target.closest('.node');
     if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); show(g); }
   });
+
+  // Full size opens in the theme you're looking at
+  for (const a of document.querySelectorAll('figure a')) a.addEventListener('click', () => a.href = a.querySelector('img').currentSrc);
 
   for (const b of document.querySelectorAll('.cmd button')) b.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(b.previousElementSibling.textContent); b.textContent = 'Copied'; }

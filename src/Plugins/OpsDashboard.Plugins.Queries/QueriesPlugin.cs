@@ -17,6 +17,8 @@ public sealed class QueriesPlugin : IOpsPlugin
 
     public string Description => "A library of saved queries (e.g. KQL) you can run, and pin to the Overview to run on a schedule with an alert.";
 
+    public string Group => PluginGroups.Numbers;
+
     public IReadOnlyList<NavItem> NavItems { get; } = [new("Queries", "queries", "DocumentSearch", 70)];
 
     public void ConfigureServices(IServiceCollection services)
