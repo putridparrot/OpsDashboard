@@ -108,6 +108,30 @@ public sealed class MenuLayoutTests
         Assert.True(MenuLayout.Visible(All, _menu).Single(g => g.Name == "Data").Collapsed);
     }
 
+    [Theory]
+    [InlineData("", "Azure: azure/status, azure/alerts; Applications: issues; Platform: messaging, blobs")]
+    [InlineData("  ", "Azure: azure/status, azure/alerts; Applications: issues; Platform: messaging, blobs")]
+    [InlineData("QUE", "Platform: messaging")]
+    [InlineData("platform", "Platform: messaging, blobs")]
+    [InlineData("alert az", "Azure: azure/alerts")]
+    [InlineData("platform issues", "")]
+    [InlineData("nothing", "")]
+    public void The_filter_finds_pages_by_title_or_group(string filter, string shown) =>
+        Assert.Equal(shown, Show(MenuLayout.Filter(MenuLayout.Visible(All, _menu), filter)));
+
+    [Fact]
+    public void The_filter_opens_folded_groups_but_leaves_hidden_pages_out()
+    {
+        MenuLayout.SetCollapsed(_menu, "Platform", true);
+        MenuLayout.SetHidden(_menu, "blobs", true);
+
+        var group = Assert.Single(MenuLayout.Filter(MenuLayout.Visible(All, _menu), "platform"));
+
+        Assert.False(group.Collapsed);
+        Assert.Equal("messaging", Assert.Single(group.Pages).Item.Href);
+        Assert.Equal(["Platform"], _menu.Collapsed); // folded again once the filter is cleared
+    }
+
     [Fact]
     public void Only_empty_groups_can_be_removed()
     {

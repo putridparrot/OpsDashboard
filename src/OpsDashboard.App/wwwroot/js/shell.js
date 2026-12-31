@@ -49,5 +49,59 @@ window.opsDashboard = {
                 go(e.button === 3);
             }
         });
+    },
+
+    // The bar between the menu and the page: drag it, or use the arrow keys, Home and End. The width suits this screen, so
+    // it's remembered on this machine rather than with the settings that are exported.
+    attachSplitter: function (bar) {
+        var usual = 248, least = 180, key = "od-nav-width";
+        var most = function () { return Math.max(least, Math.min(560, Math.round(window.innerWidth / 2))); };
+        var width = usual;
+        var show = function (wanted) {
+            width = Math.max(least, Math.min(most(), Math.round(wanted)));
+            document.documentElement.style.setProperty("--od-nav-width", width + "px");
+            bar.setAttribute("aria-valuemin", least);
+            bar.setAttribute("aria-valuemax", most());
+            bar.setAttribute("aria-valuenow", width);
+        };
+        var keep = function () {
+            try { localStorage.setItem(key, width); } catch (e) { }
+        };
+        var saved = usual;
+        try { saved = parseInt(localStorage.getItem(key), 10) || usual; } catch (e) { }
+        show(saved);
+
+        // Otherwise the browser starts selecting text or dragging it, which cancels the resizing.
+        bar.addEventListener("mousedown", function (e) { e.preventDefault(); });
+
+        var grab = null; // where in the bar it was taken hold of
+        bar.addEventListener("pointerdown", function (e) {
+            if (e.button !== 0) {
+                return;
+            }
+            grab = e.clientX - width;
+            bar.setPointerCapture(e.pointerId);
+            bar.classList.add("dragging");
+        });
+        bar.addEventListener("pointermove", function (e) {
+            if (grab !== null) {
+                show(e.clientX - grab);
+            }
+        });
+        bar.addEventListener("lostpointercapture", function () {
+            grab = null;
+            bar.classList.remove("dragging");
+            keep();
+        });
+        bar.addEventListener("dblclick", function () { show(usual); keep(); });
+        bar.addEventListener("keydown", function (e) {
+            var to = { ArrowLeft: width - 16, ArrowRight: width + 16, Home: least, End: most() }[e.key];
+            if (to === undefined || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) {
+                return;
+            }
+            e.preventDefault();
+            show(to);
+            keep();
+        });
     }
 };
