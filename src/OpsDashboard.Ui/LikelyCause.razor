@@ -33,7 +33,7 @@
         {
             <p>@ErrorInsights.Advice(d.Kind, d.Dependencies.FirstOrDefault())</p>
         }
-        @if (d.Dependencies.Count > 0)
+        @if (d.Dependencies.Count > 0 || d.Services.Count > 0)
         {
             <div class="od-label">What it was reaching</div>
             <ul class="od-plain">
@@ -64,6 +64,10 @@
                             <span class="od-muted od-small"> · not found in your environments' scopes</span>
                         }
                     </li>
+                }
+                @foreach (var service in d.Services)
+                {
+                    <li>@service.Service <span class="od-muted od-small"> · from the exception's type; the error doesn't give an address</span></li>
                 }
             </ul>
         }

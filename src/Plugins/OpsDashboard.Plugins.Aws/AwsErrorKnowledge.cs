@@ -70,6 +70,26 @@ public sealed class AwsErrorKnowledge : IErrorKnowledge
         ["AWS IAM"] = ["AWS Identity and Access Management"],
     };
 
+    // Services by what the SDKs call them in exception types: .NET namespaces and class names, and Java packages (v1 and v2). In lower case.
+    private static readonly Dictionary<string, string> InSdks = new (string Service, string[] Names)[]
+    {
+        ("Amazon S3", ["s3"]), ("Amazon SQS", ["sqs"]), ("Amazon SNS", ["simplenotificationservice", "sns"]),
+        ("DynamoDB", ["dynamodbv2", "dynamodb"]), ("Secrets Manager", ["secretsmanager"]),
+        ("Systems Manager (Parameter Store)", ["simplesystemsmanagement", "ssm"]), ("AWS KMS", ["keymanagementservice", "kms"]),
+        ("Lambda", ["lambda"]), ("CloudWatch Logs", ["cloudwatchlogs", "logs"]), ("CloudWatch", ["cloudwatch"]),
+        ("AWS STS (sign-in)", ["securitytoken", "securitytokenservice", "sts"]), ("Kinesis", ["kinesis"]), ("Data Firehose", ["kinesisfirehose", "firehose"]),
+        ("EventBridge", ["eventbridge"]), ("Step Functions", ["stepfunctions", "sfn"]), ("Amazon ECR (container images)", ["ecr"]),
+        ("Amazon EC2 API", ["ec2"]), ("Amazon EKS API", ["eks"]), ("Amazon RDS API", ["rds"]), ("Cognito", ["cognitoidentityprovider", "cognitoidp"]),
+        ("Amazon SES", ["simpleemail", "simpleemailv2", "simpleemailservice", "simpleemailservicev2", "ses", "sesv2"]),
+        ("Amazon Bedrock", ["bedrockruntime"]), ("AWS X-Ray", ["xray"]), ("AWS IAM", ["identitymanagement", "identitymanagementservice", "iam"]),
+    }.SelectMany(s => s.Names.Select(n => (n, s.Service))).ToDictionary(s => s.n, s => s.Service);
+
+    // Amazon.S3.AmazonS3Exception, Amazon.SQS.Model.OverLimitException, software.amazon.awssdk.services.s3.model.S3Exception, or just AmazonS3Exception.
+    private static readonly Regex ExceptionType = new(
+        @"\bAmazon\.(?<id>\w+)\.(?:Model\.)?\w+Exception\b|\b(?:com\.amazonaws|software\.amazon\.awssdk)\.services\.(?<id>\w+)\.(?:\w+\.)*\w+Exception\b|\b(?:Amazon|AWS)(?<id>\w+)Exception\b");
+
+    private static readonly Regex ServiceFault = new(@"\bservice ?unavailable(?:exception)?\b|\binternal ?(?:server ?|service ?)?(?:error|failure)(?:exception)?\b|status ?code[:= ]*50[0234]\b", RegexOptions.IgnoreCase);
+
     // A whole label (or s3-eu-west-2), so a region in a resource's own name doesn't count.
     private static readonly Regex InHost = new($@"(?:^|\.)(?:s3-(?:website-)?)?(?<region>{Region})(?=\.)", RegexOptions.IgnoreCase | RegexOptions.RightToLeft);
 
@@ -86,6 +106,13 @@ public sealed class AwsErrorKnowledge : IErrorKnowledge
         return Api.Match(host) is { Success: true } api
             ? Found(host, port, Apis.GetValueOrDefault(api.Groups["api"].Value, "AWS service"), null)
             : null;
+    }
+
+    public IEnumerable<ServiceMention> Services(string text)
+    {
+        var fault = ServiceFault.IsMatch(text);
+        return ExceptionType.Matches(text).Select(m => InSdks.GetValueOrDefault(m.Groups["id"].Value.ToLowerInvariant())).OfType<string>().Distinct()
+            .Select(service => new ServiceMention(ProviderNames.Aws, service, OnStatusPage.GetValueOrDefault(service, []), fault));
     }
 
     private static Dependency Found(string host, int? port, string service, string? name) =>
@@ -138,7 +165,8 @@ public sealed class AwsErrorKnowledge : IErrorKnowledge
             _ => new("Lambda handler not loaded", "Lambda couldn't load the function's code: the handler setting doesn't match the code, or a library is missing from the package or its layers.") { Kind = FailureKind.Config }),
 
         // Things that don't exist.
-        (Code("NoSuchBucket|NoSuchKey|PermanentRedirect|ResourceNotFoundException|ParameterNotFound|RepositoryNotFoundException"), true, m => Explain(m.Value)),
+        (new(@"\b(?<c>NoSuchBucket|NoSuchKey)(?:Exception)?\b"), true, m => Explain(m.Groups["c"].Value)),
+        (Code("PermanentRedirect|ResourceNotFoundException|ParameterNotFound|RepositoryNotFoundException"), true, m => Explain(m.Value)),
         (new(@"AWS\.SimpleQueueService\.NonExistentQueue|\bQueueDoesNotExist(?:Exception)?\b"), false,
             _ => new("QueueDoesNotExist", "That SQS queue doesn't exist in this account and region: a wrong name or region, or it was deleted.") { Kind = FailureKind.NotFound }),
 

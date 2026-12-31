@@ -31,8 +31,12 @@ public static partial class IncidentRules
         if (diagnosis.Kind is FailureKind.Auth or FailureKind.NotFound or FailureKind.Config)
             return [];
 
+        // An SDK's exception type comes with every kind of failure, so there the error must also look like the service's fault.
+        var unanswered = diagnosis.Kind is FailureKind.Timeout or FailureKind.Refused or FailureKind.Dns;
         var dependencies = diagnosis.Dependencies.Where(d => d.Provider is not null && d.StatusNames.Count > 0)
-            .Select(d => (Dependency: d, Region: d.Region ?? locations?.Invoke(d))).ToList();
+            .Select(d => (Provider: d.Provider!, d.StatusNames, Region: d.Region ?? locations?.Invoke(d)))
+            .Concat(diagnosis.Services.Where(s => s.ServiceFault || unanswered).Select(s => (s.Provider, s.StatusNames, Region: (string?)null)))
+            .ToList();
         if (dependencies.Count == 0)
             return [];
 
@@ -45,10 +49,10 @@ public static partial class IncidentRules
 
             var everywhere = e.Regions.Count == 0 || e.Regions.Any(r => IsIn(r, "global"));
             var matches = dependencies
-                .Where(d => string.Equals(d.Dependency.Provider, e.Provider, StringComparison.OrdinalIgnoreCase)
+                .Where(d => string.Equals(d.Provider, e.Provider, StringComparison.OrdinalIgnoreCase)
                     // Without a region in the error, only an incident in a region you follow is worth pointing at.
                     && (everywhere || (d.Region is { Length: > 0 } region ? e.Regions.Any(r => IsIn(r, region)) : known.Followed)))
-                .Select(d => (d.Region, Services: e.Services.Where(s => d.Dependency.StatusNames.Contains(s, StringComparer.OrdinalIgnoreCase)).ToList()))
+                .Select(d => (d.Region, Services: e.Services.Where(s => d.StatusNames.Contains(s, StringComparer.OrdinalIgnoreCase)).ToList()))
                 .Where(m => m.Services.Count > 0).ToList();
             if (matches.Count > 0)
                 related.Add(new RelatedIncident(e, matches.SelectMany(m => m.Services).Distinct().ToList(),

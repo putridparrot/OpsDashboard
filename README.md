@@ -283,8 +283,9 @@ clusters, and the services map (the app and its Application Insights). Other lin
   reports as broken right now, the Likely cause box shows the incident. It matches strictly: same provider, same service, and
   same region where the error's host name (or the resource found behind it) gives one; otherwise only incidents you follow count,
   with a note to check the region. Access, not-found and configuration errors never match, nor do incidents that began after the
-  error. It uses the status the app has already read, so it makes no extra calls. Services come from host names, so an
-  error that names none has no link.
+  error. It uses the status the app has already read, so it makes no extra calls. Services come from host names, and for AWS
+  also from the .NET and Java SDKs' exception types (`Amazon.S3.AmazonS3Exception`). Those come with every kind of failure, so
+  they only match when the error also shows the service failed or didn't answer (a 5xx, an internal error, a timeout).
 - **Service catalogue** (Services → click a service → *Who owns this*): owner, team, on-call, repository, runbook, links and
   notes per service, kept with your settings (so exported and imported with them). **Hide** marks known noise, such as a
   developer's machine reporting to a shared environment: it, and the other names the catalogue gives it, are left off the map,

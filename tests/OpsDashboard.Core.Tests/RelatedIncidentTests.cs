@@ -75,6 +75,46 @@ public sealed class RelatedIncidentTests
     [InlineData("Amazon.S3.AmazonS3Exception: NoSuchBucket at https://exports.s3.eu-west-2.amazonaws.com/x")]
     public void A_service_that_answered_no_is_not_having_an_outage(string text) => Assert.Empty(Related(text, Incident(followed: true)));
 
+    [Theory]
+    [InlineData("Amazon.S3.AmazonS3Exception: Service Unavailable")]
+    [InlineData("System.Exception: Export failed\n ---> Amazon.S3.AmazonS3Exception: We encountered an internal error. Please try again.")]
+    [InlineData("AmazonS3Exception: The operation has timed out")]
+    [InlineData("com.amazonaws.services.s3.model.AmazonS3Exception: Slow (Service: Amazon S3; Status Code: 503; Error Code: 503)")]
+    [InlineData("software.amazon.awssdk.services.s3.model.S3Exception: null (Service: S3, Status Code: 500, Request ID: X)")]
+    public void An_aws_exception_type_names_the_service_when_no_host_does(string text)
+    {
+        Assert.True(Assert.Single(Related(text, Incident(followed: true))).CheckRegion);
+        Assert.Empty(Related(text, Incident())); // no region to go by, and not one you follow
+        Assert.Empty(Related(text, Incident("Amazon Simple Queue Service", followed: true)));
+    }
+
+    [Theory]
+    [InlineData("Amazon.S3.AmazonS3Exception: The specified bucket is not valid.")]
+    [InlineData("Amazon.S3.Model.NoSuchBucketException: Service Unavailable")]
+    [InlineData("Amazon.S3.AmazonS3Exception: Access Denied, AccessDenied")]
+    [InlineData("Amazon.Runtime.AmazonServiceException: Service Unavailable")]
+    [InlineData("Shop.AmazonS3ExportFailed: Service Unavailable")]
+    public void An_exception_type_alone_or_with_a_refusal_matches_nothing(string text) => Assert.Empty(Related(text, Incident(followed: true)));
+
+    [Fact]
+    public void A_host_wins_over_the_exception_type_because_it_gives_the_region()
+    {
+        const string text = "Amazon.S3.AmazonS3Exception: Service Unavailable (https://exports.s3.eu-west-1.amazonaws.com/x)";
+
+        Assert.Empty(ErrorInsights.Diagnose(text, All).Services);
+        Assert.Empty(Related(text, Incident(followed: true))); // that incident is in eu-west-2
+    }
+
+    [Theory]
+    [InlineData("Amazon.SimpleNotificationService.AmazonSimpleNotificationServiceException", "Amazon SNS")]
+    [InlineData("Amazon.DynamoDBv2.Model.InternalServerErrorException", "DynamoDB")]
+    [InlineData("Amazon.CloudWatchLogs.AmazonCloudWatchLogsException", "CloudWatch Logs")]
+    [InlineData("AmazonSecurityTokenServiceException", "AWS STS (sign-in)")]
+    [InlineData("AWSLambdaException", "Lambda")]
+    [InlineData("software.amazon.awssdk.services.ssm.model.SsmException", "Systems Manager (Parameter Store)")]
+    public void Exception_types_are_known_by_service(string type, string service) =>
+        Assert.Equal([service], ErrorInsights.Diagnose($"{type}: failed", All).Services.Select(s => s.Service));
+
     [Fact]
     public void An_incident_that_began_after_the_error_is_not_its_cause()
     {
