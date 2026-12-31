@@ -28,6 +28,26 @@ public sealed class GcpErrorKnowledge : IErrorKnowledge
         ["oauth2"] = "Google sign-in", ["sts"] = "Google sign-in", ["iamcredentials"] = "IAM (service account tokens)",
     };
 
+    // What Google Cloud's status page calls each service above.
+    private static readonly Dictionary<string, string[]> OnStatusPage = new()
+    {
+        ["Cloud Run"] = ["Cloud Run"], ["Cloud Run API"] = ["Cloud Run"], ["Cloud Functions"] = ["Google Cloud Functions"], ["App Engine"] = ["Google App Engine"],
+        ["Cloud Storage"] = ["Google Cloud Storage"], ["Pub/Sub"] = ["Google Cloud Pub/Sub"], ["Firestore"] = ["Cloud Firestore"],
+        ["Datastore"] = ["Google Cloud Datastore"], ["BigQuery"] = ["Google BigQuery"], ["Secret Manager"] = ["Secret Manager"],
+        ["Cloud KMS"] = ["Cloud Key Management Service"], ["Cloud SQL Admin API"] = ["Google Cloud SQL"], ["Spanner"] = ["Cloud Spanner"],
+        ["Bigtable"] = ["Google Cloud Bigtable"], ["Cloud Logging"] = ["Cloud Logging"], ["Cloud Monitoring"] = ["Cloud Monitoring"],
+        ["Cloud Trace"] = ["Cloud Trace"], ["Cloud Tasks"] = ["Google Cloud Tasks"], ["GKE API"] = ["Google Kubernetes Engine"],
+        ["Compute Engine API"] = ["Google Compute Engine"], ["Compute Engine VM"] = ["Google Compute Engine"],
+        ["Vertex AI"] = ["Vertex Gemini API", "Vertex AI Online Prediction"], ["Artifact Registry"] = ["Artifact Registry"],
+        ["Artifact Registry (container images)"] = ["Artifact Registry"], ["Container Registry"] = ["Container Registry", "Artifact Registry"],
+        ["Resource Manager"] = ["Resource Manager API"], ["Google sign-in"] = ["Identity and Access Management"],
+        ["IAM (service account tokens)"] = ["Identity and Access Management"],
+    };
+
+    // A whole label (a region or its zone), or the start of europe-west2-docker.pkg.dev and the like. Not part of a resource's own name.
+    private const string Region = @"(?<region>(?:africa|asia|australia|europe|me|northamerica|southamerica|us)-[a-z]+\d{1,2})";
+    private static readonly Regex InHost = new($@"(?:^|\.){Region}(?:-[a-z])?\.|^{Region}-[a-z0-9-]+\.(?:googleapis\.com|pkg\.dev|cloudfunctions\.net)$", RegexOptions.IgnoreCase);
+
     // Docs, console and sign-in pages, and names every Google API error carries (types and scopes, not services).
     private static readonly string[] Noise = ["google.com", "goo.gle"];
     private static readonly string[] NoiseHosts = [Google, "type.googleapis.com", "www.googleapis.com"];
@@ -57,7 +77,13 @@ public sealed class GcpErrorKnowledge : IErrorKnowledge
     }
 
     private static Dependency Found(string host, int? port, string service, string? name) =>
-        new(host, port, service) { Provider = ProviderNames.Gcp, ResourceName = name };
+        new(host, port, service) 
+        {
+            Provider = ProviderNames.Gcp,
+            ResourceName = name,
+            Region = InHost.Match(host) is { Success: true } m ? m.Groups["region"].Value.ToLowerInvariant() : null,
+            StatusNames = OnStatusPage.GetValueOrDefault(service, []),
+        };
 
     public bool IsNoise(string host) =>
         NoiseHosts.Contains(host, StringComparer.OrdinalIgnoreCase) || Noise.Any(n => host == n || host.EndsWith("." + n, StringComparison.OrdinalIgnoreCase));

@@ -48,6 +48,31 @@ public sealed class AwsErrorKnowledge : IErrorKnowledge
         ["bedrock-runtime"] = "Amazon Bedrock", ["xray"] = "AWS X-Ray", ["iam"] = "AWS IAM",
     };
 
+    // What the AWS status page calls each service above.
+    private static readonly Dictionary<string, string[]> OnStatusPage = new()
+    {
+        ["Amazon RDS"] = ["Amazon Relational Database Service"], ["Amazon RDS API"] = ["Amazon Relational Database Service"],
+        ["Amazon DocumentDB"] = ["Amazon DocumentDB"], ["Amazon Neptune"] = ["Amazon Neptune"], ["Amazon ElastiCache"] = ["Amazon ElastiCache"],
+        ["Amazon MemoryDB"] = ["Amazon MemoryDB for Redis"], ["Amazon Redshift"] = ["Amazon Redshift"], ["Amazon S3"] = ["Amazon Simple Storage Service"],
+        ["Amazon ECR (container images)"] = ["Amazon Elastic Container Registry"], ["API Gateway"] = ["Amazon API Gateway"],
+        ["EKS API server"] = ["Amazon Elastic Kubernetes Service"], ["Amazon EKS API"] = ["Amazon Elastic Kubernetes Service"],
+        ["Elastic Load Balancing"] = ["Amazon Elastic Load Balancing"], ["Amazon MSK (Kafka)"] = ["Amazon Managed Streaming for Apache Kafka"],
+        ["Amazon MQ"] = ["Amazon MQ"], ["Amazon OpenSearch"] = ["Amazon OpenSearch Service"], ["Amazon EFS"] = ["Amazon Elastic File System"],
+        ["Lambda function URL"] = ["AWS Lambda"], ["Lambda"] = ["AWS Lambda"], ["CloudFront"] = ["Amazon CloudFront"],
+        ["Elastic Beanstalk"] = ["AWS Elastic Beanstalk"], ["App Runner"] = ["AWS App Runner"],
+        ["EC2 instance"] = ["Amazon Elastic Compute Cloud"], ["Amazon EC2 API"] = ["Amazon Elastic Compute Cloud"],
+        ["Amazon SQS"] = ["Amazon Simple Queue Service"], ["Amazon SNS"] = ["Amazon Simple Notification Service"], ["DynamoDB"] = ["Amazon DynamoDB"],
+        ["Secrets Manager"] = ["AWS Secrets Manager"], ["Systems Manager (Parameter Store)"] = ["AWS Systems Manager"],
+        ["AWS KMS"] = ["AWS Key Management Service"], ["CloudWatch Logs"] = ["Amazon CloudWatch"], ["CloudWatch"] = ["Amazon CloudWatch"],
+        ["AWS STS (sign-in)"] = ["AWS Security Token Service"], ["Kinesis"] = ["Amazon Kinesis Data Streams"], ["Data Firehose"] = ["Amazon Data Firehose"],
+        ["EventBridge"] = ["Amazon EventBridge"], ["Step Functions"] = ["AWS Step Functions"], ["Cognito"] = ["Amazon Cognito"],
+        ["Amazon SES"] = ["Amazon Simple Email Service"], ["Amazon Bedrock"] = ["Amazon Bedrock"], ["AWS X-Ray"] = ["AWS X-Ray"],
+        ["AWS IAM"] = ["AWS Identity and Access Management"],
+    };
+
+    // A whole label (or s3-eu-west-2), so a region in a resource's own name doesn't count.
+    private static readonly Regex InHost = new($@"(?:^|\.)(?:s3-(?:website-)?)?(?<region>{Region})(?=\.)", RegexOptions.IgnoreCase | RegexOptions.RightToLeft);
+
     // Docs, console and sign-in pages.
     private static readonly string[] Noise = ["aws.amazon.com", "amazon.com", "awsapps.com"];
 
@@ -64,7 +89,13 @@ public sealed class AwsErrorKnowledge : IErrorKnowledge
     }
 
     private static Dependency Found(string host, int? port, string service, string? name) =>
-        new(host, port, service) { Provider = ProviderNames.Aws, ResourceName = name };
+        new(host, port, service) 
+        {
+            Provider = ProviderNames.Aws,
+            ResourceName = name,
+            Region = InHost.Match(host) is { Success: true } m ? m.Groups["region"].Value.ToLowerInvariant() : null,
+            StatusNames = OnStatusPage.GetValueOrDefault(service, []),
+        };
 
     public bool IsNoise(string host) => Noise.Any(n => host == n || host.EndsWith("." + n, StringComparison.OrdinalIgnoreCase));
 

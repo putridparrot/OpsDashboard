@@ -133,7 +133,7 @@ else if (_data.Value is { } view)
         <section>
             <h3>Message</h3>
             <p class="od-prewrap">@issue.Message</p>
-            <LikelyCause Text="@($"{issue.Type}: {issue.Message}{(issue.Method.Length > 0 ? $"\n   at {issue.Method}" : "")}")" Severity="Severity.Error" />
+            <LikelyCause Text="@($"{issue.Type}: {issue.Message}{(issue.Method.Length > 0 ? $"\n   at {issue.Method}" : "")}")" Severity="Severity.Error" At="issue.LastSeen" />
         </section>
         <section>
             <h3>Decision</h3>

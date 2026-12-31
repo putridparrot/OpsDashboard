@@ -131,7 +131,7 @@ else if (Data.Value is { } view)
                         }
                     </ul>
                 }
-                <LikelyCause Text="@FailureText(failed)" />
+                <LikelyCause Text="@FailureText(failed)" At="failed.End ?? failed.Start" />
                 @if (failed.Url is { } url)
                 {
                     <div class="od-actions"><ExternalLink Url="@url">Open the run</ExternalLink></div>

@@ -10,23 +10,26 @@ namespace OpsDashboard.Plugins.Cloudflare;
 /// </summary>
 public sealed class CloudflareErrorKnowledge : IErrorKnowledge
 {
-    private static readonly (string Suffix, string Service)[] Hosts =
+    // The host's suffix, the service, and what the status page calls it.
+    private static readonly (string Suffix, string Service, string[] OnStatusPage)[] Hosts =
     [
-        (".workers.dev", "Cloudflare Workers"),
-        (".pages.dev", "Cloudflare Pages"),
-        (".r2.cloudflarestorage.com", "Cloudflare R2"),
-        (".cfargotunnel.com", "Cloudflare Tunnel"),
-        (".trycloudflare.com", "Cloudflare Tunnel"),
+        (".workers.dev", "Cloudflare Workers", ["Workers"]),
+        (".pages.dev", "Cloudflare Pages", ["Pages"]),
+        (".r2.cloudflarestorage.com", "Cloudflare R2", ["R2"]),
+        (".cfargotunnel.com", "Cloudflare Tunnel", ["Tunnel"]),
+        (".trycloudflare.com", "Cloudflare Tunnel", ["Tunnel"]),
     ];
+
+    private static readonly string[] ApiOnStatusPage = ["API"];
 
     public Dependency? Describe(string host, int? port)
     {
         if (host == "api.cloudflare.com")
-            return new Dependency(host, port, "Cloudflare API") { Provider = ProviderNames.Cloudflare };
-        foreach (var (suffix, service) in Hosts)
+            return new Dependency(host, port, "Cloudflare API") { Provider = ProviderNames.Cloudflare, StatusNames = ApiOnStatusPage };
+        foreach (var (suffix, service, onStatusPage) in Hosts)
         {
             if (host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-                return new Dependency(host, port, service) { Provider = ProviderNames.Cloudflare, ResourceName = host.Split('.')[0] };
+                return new Dependency(host, port, service) { Provider = ProviderNames.Cloudflare, ResourceName = host.Split('.')[0], StatusNames = onStatusPage };
         }
         return null;
     }

@@ -29,7 +29,7 @@
         }
         @if (why.Diagnosis is { Dependencies.Count: > 0 } diagnosis)
         {
-            <LikelyCause Diagnosis="diagnosis" />
+            <LikelyCause Diagnosis="diagnosis" At="At" />
         }
         @if (why.Command is { } command)
         {
@@ -47,6 +47,9 @@
 
     /// <summary>Also show the likely cause inline, not just the summary.</summary>
     [Parameter] public bool Open { get; set; }
+
+    /// <summary>When the problem last happened, if known.</summary>
+    [Parameter] public DateTimeOffset? At { get; set; }
 
     private bool _flyout;
 }

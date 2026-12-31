@@ -24,6 +24,17 @@ public sealed class ServiceHealthService(IEnumerable<IServiceHealthProvider> pro
 
     public event Action? Changed;
 
+    /// <summary>Open incidents that may be behind an error, from what was already read: no calls are made.</summary>
+    /// <inheritdoc cref="IncidentRules.Related"/>
+    public IReadOnlyList<RelatedIncident> Related(ErrorDiagnosis diagnosis, Func<Dependency, string?>? locations = null, DateTimeOffset? errorAt = null)
+    {
+        var own = _providers.Select(p => (p.SourceName, Events: p.LastRead)).Where(p => p.Events is not null).ToList();
+        var others = Latest is { } latest
+            ? latest.Events.Where(e => own.All(p => p.SourceName != e.Source)).Select(e => new KnownEvent(e, Followed: true, latest.At))
+            : [];
+        return IncidentRules.Related(diagnosis, own.SelectMany(p => p.Events!).Concat(others), locations, errorAt);
+    }
+
     /// <param name="provider">Only this provider (e.g. "azure" for the Azure status page), or all.</param>
     /// <exception cref="ExplainedException">Every source failed.</exception>
     public async Task<HealthOverview> GetAsync(IReadOnlyList<EnvironmentDefinition> environments, CancellationToken cancellationToken, string? provider = null, bool remember = false)

@@ -1,8 +1,13 @@
 @* The likely cause read from error text (a finding's detail, log lines): the exception and where it came from, the
-   recognised error codes, what kind of failure it is, and the cloud resources it was trying to reach, looked up live. *@
+   recognised error codes, what kind of failure it is, and the cloud resources it was trying to reach, looked up live.
+   Also any open incident the provider reports for one of those services, from the status already read. *@
 @using OpsDashboard.Core.Explanations
+@using OpsDashboard.Core.Providers
 @inject ErrorInsightService Insights
 @inject SettingsService Settings
+@inject ServiceHealthService Health
+@inject TimeProvider Time
+@implements IDisposable
 
 @if (_diagnosis is { } d)
 {
@@ -62,6 +67,36 @@
                 }
             </ul>
         }
+        @if (Health.Related(d, LocationOf, At) is { Count: > 0 } incidents)
+        {
+            <div class="od-label">Open incidents that may be related</div>
+            <ul class="od-plain">
+                @foreach (var incident in incidents)
+                {
+                    <li>
+                        @if (incident.Event.Link is { } link)
+                        {
+                            <ExternalLink Url="@link">@incident.Event.Title</ExternalLink>
+                        }
+                        else
+                        {
+                            <strong>@incident.Event.Title</strong>
+                        }
+                        <span> · @string.Join(", ", incident.Services)</span>
+                        @if (incident.Event.Start is { } start)
+                        {
+                            <span class="od-muted"> · since @start.ToLocalTime().ToString("g")</span>
+                        }
+                        <span class="od-muted od-small"> · status read @TimeText.Ago(incident.ReadAt, Time.GetUtcNow())</span>
+                        @if (incident.CheckRegion)
+                        {
+                            <div class="od-small">The error doesn't say which region it was about. The incident is in @Regions(incident.Event).</div>
+                        }
+                    </li>
+                }
+            </ul>
+            <p class="od-muted od-small">The provider reports a problem with a service this error was reaching. That doesn't prove it's the cause: check that the times fit.</p>
+        }
     </section>
 }
 
@@ -75,10 +110,24 @@
     /// <summary>An existing diagnosis, instead of <see cref="Text"/>.</summary>
     [Parameter] public ErrorDiagnosis? Diagnosis { get; set; }
 
+    /// <summary>When the error last happened, if known: rules out incidents that began later.</summary>
+    [Parameter] public DateTimeOffset? At { get; set; }
+
     private ErrorDiagnosis? _diagnosis;
     private IReadOnlyList<DependencyResource> _resources = [];
     private bool _looked;
     private string? _lastKey;
+
+    protected override void OnInitialized() => Health.Changed += OnHealthChanged;
+
+    public void Dispose() => Health.Changed -= OnHealthChanged;
+
+    private void OnHealthChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private string? LocationOf(Dependency d) => _resources.FirstOrDefault(r => r.Dependency.Host == d.Host)?.Location;
+
+    private static string Regions(HealthEvent e) =>
+        string.Join(", ", e.Regions.Take(5)) + (e.Regions.Count > 5 ? $" and {e.Regions.Count - 5} more" : "");
 
     protected override async Task OnParametersSetAsync()
     {

@@ -34,6 +34,12 @@ public sealed record Dependency(string Host, int? Port, string Service)
 
     public KubeServiceRef? KubeService { get; init; }
 
+    /// <summary>The region the host names, as the provider writes it (e.g. "eu-west-2").</summary>
+    public string? Region { get; init; }
+
+    /// <summary>What the provider's status page calls this service. Exact names: they link an error to an open incident.</summary>
+    public IReadOnlyList<string> StatusNames { get; init; } = [];
+
     public bool IsExternal => Provider is null && KubeService is null;
 }
 
