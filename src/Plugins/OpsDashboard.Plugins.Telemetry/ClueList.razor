@@ -19,7 +19,7 @@
                     }
                     @if (clue.Kind == ClueKind.RootCause && clue.Call is { } call && (call.Failed || call.IsErrorLog))
                     {
-                        <LikelyCause Text="@CallErrors.Text(call, CallErrors.RelatedException(Calls, call))" Severity="clue.Severity" />
+                        <LikelyCause Text="@CallErrors.Text(call, CallErrors.RelatedException(Calls, call))" Severity="clue.Severity" At="call.Timestamp" />
                     }
                 </div>
             </li>

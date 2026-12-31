@@ -126,19 +126,33 @@ public abstract class PublicStatusSource(HttpClient? http, ExplanationEngine exp
         var (follow, since) = (Settings, time.GetUtcNow() - history);
         return new ProviderResult<IReadOnlyList<HealthEvent>>(status.Events
             .Where(e => follow.Follows(e) && (e.Active || (e.Updated ?? e.End) >= since))
-            .Select(e => new HealthEvent(Provider, e.Id, HealthEventKind.ServiceIssue, $"{DisplayName}: {e.Title}", e.Active, SourceName)
-            {
-                Summary = e.Updates.FirstOrDefault()?.Text ?? "",
-                Start = e.Start,
-                End = e.End,
-                LastUpdated = e.Updated,
-                Services = e.Services,
-                Regions = e.Regions.Select(r => r.Label).ToList(),
-                TrackingId = e.Id,
-                Severity = e.Severity,
-                Link = e.Link,
-            }).ToList(), status.BlindSpots);
+            .Select(ToHealthEvent).ToList(), status.BlindSpots);
     }
+
+    /// <summary>Includes regions you don't follow: an error can name one of those.</summary>
+    public IReadOnlyList<KnownEvent>? LastRead
+    {
+        get
+        {
+            if (Latest is not { } status)
+                return null;
+            var follow = Settings;
+            return status.Events.Where(e => e.Active).Select(e => new KnownEvent(ToHealthEvent(e), follow.Follows(e), status.At)).ToList();
+        }
+    }
+
+    private HealthEvent ToHealthEvent(PublicEvent e) => new(Provider, e.Id, HealthEventKind.ServiceIssue, $"{DisplayName}: {e.Title}", e.Active, SourceName)
+    {
+        Summary = e.Updates.FirstOrDefault()?.Text ?? "",
+        Start = e.Start,
+        End = e.End,
+        LastUpdated = e.Updated,
+        Services = e.Services,
+        Regions = e.Regions.Select(r => r.Label).ToList(),
+        TrackingId = e.Id,
+        Severity = e.Severity,
+        Link = e.Link,
+    };
 
     /// <summary>Public status isn't about your resources.</summary>
     public Task<ProviderResult<IReadOnlyList<ResourceHealthStatus>>> ListUnhealthyResourcesAsync(IReadOnlyList<CloudScope> scopes, CancellationToken cancellationToken) =>

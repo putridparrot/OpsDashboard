@@ -85,10 +85,10 @@ else
                             <p class="od-muted">Raised during planned work (@finding.HeldFor): no notification until @finding.HeldUntil?.ToLocalTime().ToString("HH:mm").
                                 <FluentButton Appearance="Appearance.Lightweight" OnClick="() => FindingService.Release(finding.Key)">Notify as normal</FluentButton></p>
                         }
-                        <WhyPanel Explanation="finding.Explanation" Open="true" />
+                        <WhyPanel Explanation="finding.Explanation" Open="true" At="finding.LastSeen" />
                         @if (finding.Explanation?.Diagnosis is null)
                         {
-                            <LikelyCause Text="@finding.Detail" Severity="finding.Severity" />
+                            <LikelyCause Text="@finding.Detail" Severity="finding.Severity" At="finding.LastSeen" />
                         }
                         @if (finding.Severity >= Severity.Warning)
                         {

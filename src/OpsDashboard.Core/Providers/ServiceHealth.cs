@@ -63,4 +63,10 @@ public interface IServiceHealthProvider
     Task<ProviderResult<IReadOnlyList<ResourceHealthStatus>>> ListUnhealthyResourcesAsync(IReadOnlyList<CloudScope> scopes, CancellationToken cancellationToken);
 
     IReadOnlyList<string> DescribeCommands(IReadOnlyList<CloudScope> scopes);
+
+    /// <summary>
+    /// Every event last read, for a provider that also reads events you don't follow; null when it has nothing beyond what
+    /// <see cref="ListEventsAsync"/> gave. Never calls the provider.
+    /// </summary>
+    IReadOnlyList<Health.KnownEvent>? LastRead => null;
 }

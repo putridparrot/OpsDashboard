@@ -34,6 +34,24 @@ public sealed class AzureErrorKnowledge : IErrorKnowledge
         (".webpubsub.azure.com", "Azure Web PubSub", "microsoft.signalrservice/webpubsub"),
     ];
 
+    // What Service Health calls each service above. Azure has renamed several, so the older names are here too.
+    private static readonly Dictionary<string, string[]> InServiceHealth = new()
+    {
+        ["Azure Managed Redis"] = ["Azure Managed Redis", "Azure Cache for Redis Enterprise"], ["Azure Cache for Redis"] = ["Azure Cache for Redis", "Redis Cache"],
+        ["Azure SQL"] = ["SQL Database", "Azure SQL Database"],
+        ["Azure Database for PostgreSQL"] = ["Azure Database for PostgreSQL", "Azure Database for PostgreSQL flexible servers"],
+        ["Azure Database for MySQL"] = ["Azure Database for MySQL", "Azure Database for MySQL flexible servers"],
+        ["Cosmos DB"] = ["Azure Cosmos DB", "Cosmos DB"], ["Service Bus or Event Hubs"] = ["Service Bus", "Event Hubs", "Azure Service Bus", "Azure Event Hubs"],
+        ["Key Vault"] = ["Key Vault", "Azure Key Vault"], ["Storage (blobs)"] = ["Storage", "Azure Storage"], ["Storage (queues)"] = ["Storage", "Azure Storage"],
+        ["Storage (tables)"] = ["Storage", "Azure Storage"], ["Storage (files)"] = ["Storage", "Azure Storage", "Azure Files"],
+        ["Storage (Data Lake)"] = ["Storage", "Azure Storage", "Azure Data Lake Storage Gen2"],
+        ["Azure AI Search"] = ["Azure AI Search", "Azure Cognitive Search", "Azure Search"], ["App Configuration"] = ["App Configuration", "Azure App Configuration"],
+        ["Container Registry"] = ["Container Registry", "Azure Container Registry"], ["Azure OpenAI"] = ["Azure OpenAI Service", "Azure OpenAI"],
+        ["Azure AI services"] = ["Azure AI services", "Cognitive Services"], ["App Service"] = ["App Service", "Azure App Service"],
+        ["API Management"] = ["API Management", "Azure API Management"], ["Azure SignalR Service"] = ["Azure SignalR Service", "SignalR"],
+        ["Azure Web PubSub"] = ["Azure Web PubSub"],
+    };
+
     // Hosts that turn up in Azure error text but aren't what the code was talking to (docs links, sign-in endpoints).
     private static readonly string[] Noise =
         ["aka.ms", "microsoft.com", "login.microsoftonline.com", "management.azure.com", "azure.com"];
@@ -43,7 +61,7 @@ public sealed class AzureErrorKnowledge : IErrorKnowledge
         foreach (var (suffix, service, type) in Hosts)
         {
             if (host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-                return new Dependency(host, port, service) { Provider = ProviderNames.Azure, ResourceType = type, ResourceName = host.Split('.')[0] };
+                return new Dependency(host, port, service) { Provider = ProviderNames.Azure, ResourceType = type, ResourceName = host.Split('.')[0], StatusNames = InServiceHealth.GetValueOrDefault(service, []) };
         }
         return null;
     }
