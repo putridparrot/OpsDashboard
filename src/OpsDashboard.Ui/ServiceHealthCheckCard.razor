@@ -52,6 +52,11 @@
                                 {
                                     <div class="od-muted">@detail</div>
                                 }
+                                @* A healthy answer passed on by the edge needs no comment; one from its cache does. *@
+                                @if (result.Edge is { } edge && (result.State != HealthState.Healthy || edge.By == AnsweredBy.EdgeCache))
+                                {
+                                    <div>@edge.Summary</div>
+                                }
                                 @if (result.Streak > 1)
                                 {
                                     <div class="od-muted">failing @result.Streak checks in a row, since @result.FailingSince?.ToLocalTime().ToString("ddd HH:mm")</div>

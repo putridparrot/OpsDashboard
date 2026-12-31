@@ -22,6 +22,9 @@ public sealed record HealthCheckResult(string ServiceName, string EnvironmentNam
     public double Milliseconds { get; init; }
     public string? Detail { get; init; }
 
+    /// <summary>What a CDN or proxy in front of the service says about this answer; null when there was none, or no plugin knows it.</summary>
+    public EdgeAnswer? Edge { get; init; }
+
     /// <summary>Failures in a row, including this one (0 when healthy).</summary>
     public int Streak { get; init; }
 
@@ -108,7 +111,7 @@ public static class HealthCheckRules
         };
         return new FindingReport($"health-check|{r.Key}", r.State == HealthState.Degraded ? Severity.Warning : Severity.Error,
             $"{r.ServiceName} ({r.EnvironmentName}) health check {what}",
-            $"{r.Url}: {r.Detail ?? r.State.ToString()}. Failing {r.Streak} checks in a row, since {r.FailingSince?.ToLocalTime():dd MMM HH:mm}.")
+            $"{r.Url}: {r.Detail ?? r.State.ToString()}. Failing {r.Streak} checks in a row, since {r.FailingSince?.ToLocalTime():dd MMM HH:mm}.{(r.Edge is { } edge ? $" {edge.Summary}" : "")}")
         {
             EnvironmentName = r.EnvironmentName,
             Evidence = [new EvidenceLink("The service on the services map", $"services?select={Uri.EscapeDataString(r.ServiceName)}"), new EvidenceLink("Call it yourself", Command: $"curl -i --max-time 10 \"{r.Url}\"")],
@@ -120,10 +123,11 @@ public static class HealthCheckRules
 /// Calls the health endpoints listed in the service catalogue (GET, no credentials, cookies or redirects) and keeps each
 /// one's latest result and failing streak on this machine.
 /// </summary>
-public sealed class HttpHealthCheckService(ServiceCatalogService catalog, DocumentStore store, TimeProvider time)
+public sealed class HttpHealthCheckService(ServiceCatalogService catalog, DocumentStore store, TimeProvider time, IEnumerable<IEdgeDetector>? edges = null)
 {
     private const string Collection = "health-checks";
     private const int Parallel = 8;
+    private readonly IReadOnlyList<IEdgeDetector> _edges = edges?.ToList() ?? [];
 
     private static readonly HttpClient Http = new(new SocketsHttpHandler
     {
@@ -200,9 +204,13 @@ public sealed class HttpHealthCheckService(ServiceCatalogService catalog, Docume
             using var response = await Http.SendAsync(request, cancellationToken);
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
             var (state, detail) = HealthCheckRules.Judge((int)response.StatusCode, body.Trim());
+            var headers = response.Headers.Concat(response.Content.Headers)
+                .GroupBy(h => h.Key, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => string.Join(", ", g.SelectMany(h => h.Value)), StringComparer.OrdinalIgnoreCase);
             return new HealthCheckResult(service, target.EnvironmentName, target.Url, state, now)
             {
                 StatusCode = (int)response.StatusCode, Milliseconds = Math.Round(stopwatch.Elapsed.TotalMilliseconds), Detail = detail,
+                Edge = _edges.Select(e => e.Read((int)response.StatusCode, headers, body)).FirstOrDefault(e => e is not null),
             };
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)

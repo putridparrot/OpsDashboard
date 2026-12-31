@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using OpsDashboard.Core.Explanations;
+using OpsDashboard.Core.Health;
 using OpsDashboard.Core.Model;
 using OpsDashboard.Core.Plugins;
 using OpsDashboard.Core.Providers;
@@ -17,7 +18,7 @@ public sealed class CloudflarePlugin : IOpsPlugin
     public string Name => "Cloudflare";
 
     public string Description =>
-        "Cloudflare's public status: incidents, maintenance, and the state of each service and data centre. Also explains Cloudflare error codes and host names. Needs no account or sign-in.";
+        "Cloudflare's public status: incidents, maintenance, and the state of each service and data centre. Also explains Cloudflare error codes and host names, and tells its answers from your server's in health checks. Needs no account or sign-in.";
 
     public string Group => PluginGroups.Clouds;
 
@@ -27,6 +28,7 @@ public sealed class CloudflarePlugin : IOpsPlugin
     {
         services.AddSingleton<CloudflareStatusClient>();
         services.AddSingleton<IErrorKnowledge, CloudflareErrorKnowledge>();
+        services.AddSingleton<IEdgeDetector, CloudflareEdge>();
         services.AddSingleton<IServiceHealthProvider, CloudflareHealth>();
         services.AddSingleton<IOverviewCards, CloudflareCards>();
     }

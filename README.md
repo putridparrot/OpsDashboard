@@ -383,6 +383,9 @@ it is read-only, and each provider that can't be read becomes a blind spot that 
   map. They're called every 5 minutes with GET and no credentials, cookies or redirects; a failure twice in a row is a finding
   (degraded is a warning). If nothing at all can be reached, that's this machine's network (VPN?), so it's a blind spot and no
   service's failure count moves.
+  For a site behind Cloudflare, a failing check also says who answered (`IEdgeDetector`, in the Cloudflare plugin): Cloudflare, because it blocked
+  the request or couldn't reach your server, or your server itself, with the Ray ID to look it up. A healthy answer from Cloudflare's cache is
+  pointed out too, as it doesn't show the server is up. It's read from the same response, so nothing extra is called.
 - **Digest**: what expires soon, jobs that failed in the period (including ones that recovered), and alerts that fired.
 
 
