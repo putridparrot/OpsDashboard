@@ -3,7 +3,7 @@ using System.Text;
 namespace OpsDashboard.Core.Learning;
 
 /// <summary>
-/// Explains the CLI commands the app shows (<c>az</c>, <c>kubectl</c>, <c>kubelogin</c>, <c>helm</c>, <c>redis-cli</c>) piece by piece,
+/// Explains the CLI commands the app shows (<c>az</c>, <c>aws</c>, <c>gcloud</c>, <c>kubectl</c>, <c>kubelogin</c>, <c>helm</c>, <c>redis-cli</c>) piece by piece,
 /// including the KQL they run and any <c>$( … )</c> or <c>&amp;&amp;</c> parts. Rule-based and offline.
 /// </summary>
 public static class CommandExplainer
@@ -36,6 +36,8 @@ public static class CommandExplainer
             "kubectl" => Kubectl(tokens),
             "kubelogin" => Kubelogin(tokens),
             "helm" => Helm(tokens),
+            "aws" => CloudCliExplainer.Aws(tokens),
+            "gcloud" => CloudCliExplainer.Gcloud(tokens),
             "redis-cli" => RedisCli(tokens),
             _ => new CommandExplanation($"Runs {tokens[0]}.", tokens.Skip(1).Select(t => new CommandPart(t, "argument")).ToList()),
         };

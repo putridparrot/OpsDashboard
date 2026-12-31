@@ -29,6 +29,12 @@ public sealed class EnvironmentDefinition
     /// </summary>
     public bool PicksClusters => Scopes.Any(s => ScopeKinds.IsPickedCluster(s.Kind));
 
+    /// <summary>
+    /// Whether a setting that only these providers use is worth showing: it has a scope of theirs, or no scopes yet.
+    /// </summary>
+    public bool MayUse(IEnumerable<string> providers) =>
+        Scopes.Count == 0 || Providers.Intersect(providers, StringComparer.OrdinalIgnoreCase).Any();
+
     public IReadOnlyList<CloudScope> ScopesFor(string provider) =>
         Scopes.Where(s => string.Equals(s.Provider, provider, StringComparison.OrdinalIgnoreCase)).ToList();
 }

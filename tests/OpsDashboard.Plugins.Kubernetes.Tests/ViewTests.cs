@@ -235,6 +235,24 @@ public sealed class ViewTests
         Assert.Equal("kubectl --context test auth can-i --list", why.Command);
     }
 
+    [Theory]
+    [InlineData("arn:aws:eks:eu-west-2:123456789012:cluster/shop", 403, "AmazonEKSViewPolicy", "kubectl --context arn:aws:eks:eu-west-2:123456789012:cluster/shop auth can-i --list")]
+    [InlineData("arn:aws:eks:eu-west-2:123456789012:cluster/shop", 401, "access entry", "aws sts get-caller-identity")]
+    [InlineData("me@shop.eu-west-2.eksctl.io", 401, "access entry", "aws sts get-caller-identity")]
+    [InlineData("gke_shop-prod_europe-west2_shop", 403, "roles/container.viewer", "kubectl --context gke_shop-prod_europe-west2_shop auth can-i --list")]
+    [InlineData("gke_shop-prod_europe-west2_shop", 401, "gcloud auth login", "gcloud auth list")]
+    [InlineData("renamed", 403, "RBAC Reader", "kubectl --context renamed auth can-i --list")]
+    [InlineData("renamed", 401, "cloud CLI", "kubectl --context renamed get namespaces")]
+    public void Refused_calls_get_advice_for_the_cloud_the_cluster_is_in(string context, int status, string advice, string command)
+    {
+        var engine = new Core.Explanations.ExplanationEngine([.. Core.Explanations.CommonRules.All, .. KubeErrors.Rules]);
+
+        var why = KubeErrors.Explain(engine, new KubeApiException(status, "/api/v1/pods", "refused"), "Listing pods", Cluster with { Context = context });
+
+        Assert.Contains(why.WhatToCheck, step => step.Contains(advice));
+        Assert.Equal(command, why.Command);
+    }
+
     private static V1HTTPIngressPath Path(string path, string service) =>
         new() { Backend = new V1IngressBackend { Service = new V1IngressServiceBackend { Name = service, Port = new V1ServiceBackendPort { Number = 80 } } }, PathType = "Prefix", Path = path };
 
