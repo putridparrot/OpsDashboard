@@ -23,6 +23,8 @@ public sealed class EnvironmentsPlugin : IOpsPlugin
         "Keeps a snapshot of each environment's resources and daily cost, shows what was added, removed or reconfigured between any two, " +
         "and flags removals, resizes and cost jumps. Read-only.";
 
+    public string Group => PluginGroups.Planning;
+
     public IReadOnlyList<NavItem> NavItems { get; } = [new("Changes and cost", "environments", "Money", 46)];
 
     public void ConfigureServices(IServiceCollection services)

@@ -24,6 +24,8 @@ public sealed class KubernetesPlugin : IOpsPlugin
 
     public string Description => "What's wrong in your clusters, workloads, routes, Helm releases, events and live logs. Read-only.";
 
+    public string Group => PluginGroups.Platform;
+
     public IReadOnlyList<NavItem> NavItems { get; } =
     [
         new("Kubernetes", "kubernetes", "Cube", 60),

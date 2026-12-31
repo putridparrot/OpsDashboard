@@ -83,6 +83,8 @@ public static class CoreServices
         {
             before = services.Count;
             plugin.ConfigureServices(services);
+            foreach (var part in plugins.DisabledParts(plugin))
+                part.RemoveFrom(services, before);
             registrations[plugin.Id] = services.Skip(before).Select(d => d.ServiceType).ToList();
         }
 

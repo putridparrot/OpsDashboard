@@ -43,6 +43,20 @@ under the local app-data folder (`%LOCALAPPDATA%` on Windows, `~/Library/Applica
 | `src/Plugins/OpsDashboard.Plugins.Data` | Search (search indexes, indexers and saved searches with alerts) and Files (browse storage, watch folders). |
 | `tests/*` | Unit tests for every rule and judgement (principle 8). |
 
+## Choosing what you see
+
+The **Plugins** page lists every plugin, grouped by what it's for, and has two tabs:
+
+- **Plugins**: switch a plugin off, or open *Choose parts* and switch off only some of it. Azure has 17 parts (status, alerts,
+  Application Insights, AKS, message queues, cost…), so you can keep Azure and drop its message queues. Quiet failures and
+  Telemetry have parts too. What's off isn't read or checked, and its open findings are cleared. Takes effect on restart.
+- **Arrange the menu**: move pages up, down or to another group, add and rename groups, and untick pages you don't use. Click a
+  group's heading in the menu to fold it. Takes effect at once. An unticked page only leaves the menu: its checks still run.
+
+Both are saved with your settings, so they're exported and imported with them.
+
+![Arranging the menu, with a group of your own at the top](docs/img/menu-light.webp)
+
 ## Phase 1: the app
 
 - **Environments** (Settings): name an environment and add the scopes it covers: Azure subscriptions or resource
@@ -149,7 +163,12 @@ Other clouds plug in through `IClusterMonitoringProvider`.
    `IExplanationRule`. Keep the plugin's own settings with `SettingsService.Plugin<T>(id)` / `UpdatePlugin`.
 3. Routable pages (`@page`) in the assembly are picked up automatically; add them to `NavItems` to show them in
    the menu.
-4. The **Plugins** page lists every plugin found, its version and file, and what it contributes (worked out from the
+4. Set `Group` to one of `PluginGroups`, which places the plugin on the Plugins page and its pages in the menu. A `NavItem` can
+   name a `Group` of its own, as each cloud's pages do. Without one, they go under *Other*.
+5. If people may want only some of the plugin, list `Parts`. A `PluginPart` names what it `Registers` (service or implementation
+   types) and its `Pages`; when it's off, the core removes those registrations and menu entries. Don't resolve a part's services
+   directly from another part, as they may not be there.
+6. The **Plugins** page lists every plugin found, its version and file, and what it contributes (worked out from the
    services it registered). Plugins are switched on and off there; the change takes effect on restart.
 
 ## Overview, Azure status and queries

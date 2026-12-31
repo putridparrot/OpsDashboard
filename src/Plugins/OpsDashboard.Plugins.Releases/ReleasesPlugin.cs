@@ -21,6 +21,8 @@ public sealed class ReleasesPlugin : IOpsPlugin
         "Spots new versions of each service from its telemetry, compares failures, response times, exceptions and outgoing calls before and after, " +
         "shows what runs where, and what went into each release (build, commits, pull requests, work items). Read-only.";
 
+    public string Group => PluginGroups.Applications;
+
     public IReadOnlyList<NavItem> NavItems { get; } = [new("Releases", "releases", "Rocket", 45)];
 
     public void ConfigureServices(IServiceCollection services)

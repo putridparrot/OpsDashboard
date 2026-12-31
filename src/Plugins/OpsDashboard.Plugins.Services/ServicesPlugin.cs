@@ -15,6 +15,8 @@ public sealed class ServicesPlugin : IOpsPlugin
 
     public string Description => "A map of your services and the calls between them, with failure rates and p95 latency compared with the previous window.";
 
+    public string Group => PluginGroups.Applications;
+
     public IReadOnlyList<NavItem> NavItems { get; } = [new("Services", "services", "Organization", 45)];
 
     public void ConfigureServices(IServiceCollection services)

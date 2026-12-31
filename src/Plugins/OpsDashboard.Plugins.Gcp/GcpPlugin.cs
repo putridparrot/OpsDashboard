@@ -15,7 +15,9 @@ public sealed class GcpPlugin : IOpsPlugin
 
     public string Description => "Google Cloud's public status: open and recent events by region and service. Needs no account or sign-in.";
 
-    public IReadOnlyList<NavItem> NavItems { get; } = [new("Google Cloud status", "gcp/status", "HeartPulse", 41)];
+    public string Group => PluginGroups.Clouds;
+
+    public IReadOnlyList<NavItem> NavItems => [new("Google Cloud status", "gcp/status", "HeartPulse", 41) { Group = Name }];
 
     public void ConfigureServices(IServiceCollection services)
     {

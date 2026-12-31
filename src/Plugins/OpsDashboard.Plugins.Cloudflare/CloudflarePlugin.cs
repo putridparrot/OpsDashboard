@@ -18,7 +18,9 @@ public sealed class CloudflarePlugin : IOpsPlugin
     public string Description =>
         "Cloudflare's public status: incidents, maintenance, and the state of each service and data centre. Needs no account or sign-in.";
 
-    public IReadOnlyList<NavItem> NavItems { get; } = [new("Cloudflare status", "cloudflare/status", "CloudCheckmark", 42)];
+    public string Group => PluginGroups.Clouds;
+
+    public IReadOnlyList<NavItem> NavItems => [new("Cloudflare status", "cloudflare/status", "CloudCheckmark", 42) { Group = Name }];
 
     public void ConfigureServices(IServiceCollection services)
     {

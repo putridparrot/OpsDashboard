@@ -19,6 +19,8 @@ public sealed class TimelinePlugin : IOpsPlugin
         "Planned work that holds findings back (and shows on the Timeline), and a daily digest, optionally posted to Teams " +
         "(the app's only write, off by default).";
 
+    public string Group => PluginGroups.Planning;
+
     public IReadOnlyList<NavItem> NavItems { get; } =
     [
         new("Planned work", "planned-work", "CalendarClock", 44),

@@ -17,6 +17,12 @@ public sealed class AppSettings
 
     public List<string> DisabledPlugins { get; set; } = [];
 
+    /// <summary>Parts of plugins that are off, as <see cref="Plugins.PluginPart.KeyOf"/> names them, e.g. "azure/messaging".</summary>
+    public List<string> DisabledParts { get; set; } = [];
+
+    /// <summary>How the plugins' pages are arranged in the menu.</summary>
+    public Plugins.MenuSettings Menu { get; set; } = new();
+
     /// <summary>Auto-refresh per page key, in seconds; missing or 0 means off.</summary>
     public Dictionary<string, int> RefreshIntervals { get; set; } = [];
 

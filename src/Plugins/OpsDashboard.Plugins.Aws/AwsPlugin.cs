@@ -15,7 +15,9 @@ public sealed class AwsPlugin : IOpsPlugin
 
     public string Description => "AWS's public status: open and recent events by region and service. Needs no account or sign-in.";
 
-    public IReadOnlyList<NavItem> NavItems { get; } = [new("AWS status", "aws/status", "HeartPulse", 41)];
+    public string Group => PluginGroups.Clouds;
+
+    public IReadOnlyList<NavItem> NavItems => [new("AWS status", "aws/status", "HeartPulse", 41) { Group = Name }];
 
     public void ConfigureServices(IServiceCollection services)
     {

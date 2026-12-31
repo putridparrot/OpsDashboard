@@ -51,6 +51,14 @@ public static class AzureMetricCatalog
         Description = $"Any {what.ToLowerInvariant()} in the last half hour.",
     };
 
+    /// <summary>The metrics to read, leaving out those of a part of the plugin that's off.</summary>
+    public static IReadOnlyList<MetricDefinition> For(Func<string, bool> isPartOn) => All.Where(m => m.ResourceType switch
+    {
+        "microsoft.servicebus/namespaces" or "microsoft.eventhub/namespaces" => isPartOn(AzurePlugin.MessagingPart),
+        "microsoft.cache/redis" => isPartOn(AzurePlugin.RedisPart),
+        _ => true,
+    }).ToList();
+
     public static readonly IReadOnlyList<MetricDefinition> All =
     [
         new("metric.sql.cpu", "microsoft.sql/servers/databases", "cpu_percent", "Maximum", MetricReduce.Max, "Azure SQL database CPU", "%", 100) { Suggestions = [Busy("SQL CPU")] },

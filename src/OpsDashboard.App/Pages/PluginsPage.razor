@@ -15,7 +15,8 @@
     <HowItWorks>
         <p>At start-up the app loads every <code>@PluginCatalog.AssemblyPattern</code> file in its folder and creates
             each <code>IOpsPlugin</code> it finds. Each plugin registers its services; what it registered is listed here.
-            Turning a plugin off takes effect the next time the app starts.</p>
+            Turning a plugin off takes effect the next time the app starts. A part of a plugin can be off by
+            itself, e.g. Azure's message queues: then nothing is read or checked for it, and the findings it raised are cleared.</p>
     </HowItWorks>
     <SeeItYourself>
         <p>The plugin files are in:</p>
@@ -23,11 +24,31 @@
     </SeeItYourself>
 </PageHeader>
 
+<div class="od-tabs" role="tablist">
+    <button type="button" role="tab" aria-selected="@(_menu ? "false" : "true")" class="od-chip @(_menu ? "" : "on")" @onclick="() => _menu = false">Plugins</button>
+    <button type="button" role="tab" aria-selected="@(_menu ? "true" : "false")" class="od-chip @(_menu ? "on" : "")" @onclick="() => _menu = true">Arrange the menu</button>
+</div>
+
+@if (_menu)
+{
+    <MenuEditor />
+    return;
+}
+
+@if (Catalog.All.Any(Pending))
+{
+    <p class="od-restart" role="status">Restart the app to apply your changes.</p>
+}
+
+@foreach (var group in Groups)
+{
+<section aria-label="@group.Key">
+<h2>@group.Key</h2>
 <div class="od-plugins">
-    @foreach (var plugin in Catalog.All)
+    @foreach (var plugin in group)
     {
         var off = IsOff(plugin.Id);
-        var pending = plugin.LoadError is null && plugin.Enabled == off;
+        var pending = Pending(plugin);
         <article class="od-plugin @(off || plugin.LoadError is not null ? "off" : "")">
             <header class="od-plugin-head">
                 <div>
@@ -65,6 +86,25 @@
                 <p class="od-bad">@error</p>
             }
 
+            @if (plugin.Plugin is { Parts.Count: > 0 } parted)
+            {
+                <details class="od-parts">
+                    <summary>@PartsSummary(parted)</summary>
+                    <ul class="od-plain">
+                        @foreach (var part in parted.Parts)
+                        {
+                            var key = PluginPart.KeyOf(parted.Id, part.Id);
+                            <li>
+                                <label>
+                                    <input type="checkbox" checked="@(!IsPartOff(key))" disabled="@off" @onchange="e => SetPart(key, e.Value is true)" />
+                                    <span>@part.Name <span class="od-muted od-small">@part.Description</span></span>
+                                </label>
+                            </li>
+                        }
+                    </ul>
+                </details>
+            }
+
             @if (plugin.Enabled)
             {
                 <Contributions Items="PluginCapabilities.Describe(Registry.ServicesOf(plugin.Id))"
@@ -76,7 +116,13 @@
             }
         </article>
     }
+</div>
+</section>
+}
 
+<section aria-label="The app">
+<h2>The app</h2>
+<div class="od-plugins">
     <article class="od-plugin">
         <header class="od-plugin-head">
             <div>
@@ -89,9 +135,38 @@
                        Checks="ChecksIn(typeof(PluginCatalog).Assembly)" Pages="@(["Overview", "Findings", "Plugins", "Settings"])" />
     </article>
 </div>
+</section>
 
 @code {
+    private bool _menu;
+
+    /// <summary>In the order of <see cref="PluginGroups.Order"/>, then any groups plugins name themselves.</summary>
+    private IEnumerable<IGrouping<string, LoadedPlugin>> Groups => Catalog.All
+        .GroupBy(p => p.Plugin?.Group ?? PluginGroups.Other)
+        .OrderBy(g => PluginGroups.Order.ToList().IndexOf(g.Key) is >= 0 and var at ? at : int.MaxValue)
+        .ThenBy(g => g.Key);
+
     private bool IsOff(string id) => Settings.Current.DisabledPlugins.Contains(id, StringComparer.OrdinalIgnoreCase);
+
+    private bool IsPartOff(string key) => Settings.Current.DisabledParts.Contains(key, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>What's chosen differs from what the app started with. Parts of a plugin that stays off don't matter.</summary>
+    private bool Pending(LoadedPlugin plugin) => plugin.LoadError is null
+        && (plugin.Enabled == IsOff(plugin.Id)
+            || (plugin.Enabled && plugin.Plugin!.Parts.Any(p => Catalog.IsPartOn(plugin.Id, p.Id) == IsPartOff(PluginPart.KeyOf(plugin.Id, p.Id)))));
+
+    private string PartsSummary(IOpsPlugin plugin)
+    {
+        var off = plugin.Parts.Where(p => IsPartOff(PluginPart.KeyOf(plugin.Id, p.Id))).Select(p => p.Name).ToList();
+        return off.Count == 0 ? $"Choose parts (all {plugin.Parts.Count} on)" : $"Choose parts (off: {string.Join(", ", off)})";
+    }
+
+    private void SetPart(string key, bool on) => Settings.Update(s =>
+    {
+        s.DisabledParts.RemoveAll(p => string.Equals(p, key, StringComparison.OrdinalIgnoreCase));
+        if (!on)
+            s.DisabledParts.Add(key);
+    });
 
     protected override void OnInitialized() => Settings.Changed += OnChanged;
 

@@ -28,8 +28,8 @@ public sealed class AppStartup : IAsyncDisposable
     public static AppStartup Open()
     {
         var database = LocalDatabase.OpenFile(LocalDatabase.DefaultPath());
-        var disabled = new SettingsService(new SettingsStore(database)).Current.DisabledPlugins;
-        return new AppStartup(database, PluginCatalog.Discover(AppContext.BaseDirectory, disabled));
+        var settings = new SettingsService(new SettingsStore(database)).Current;
+        return new AppStartup(database, PluginCatalog.Discover(AppContext.BaseDirectory, settings.DisabledPlugins, settings.DisabledParts));
     }
 
     public void ConfigureServices(IServiceCollection services, IDesktopHost host)
@@ -48,8 +48,19 @@ public sealed class AppStartup : IAsyncDisposable
     public void Start(IServiceProvider services)
     {
         _services = services;
+        ForgetMissingChecks(services);
         services.GetRequiredService<ProblemNotifier>().Start();
         services.GetRequiredService<MonitorScheduler>().Start();
+    }
+
+    /// <summary>Tidies up after checks that were switched off. Not while a plugin fails to load: its checks are missing by accident.</summary>
+    private void ForgetMissingChecks(IServiceProvider services)
+    {
+        if (Plugins.All.Any(p => p.LoadError is not null))
+            return;
+        var checks = services.GetRequiredService<MonitorScheduler>().Tasks.Select(t => t.Id).ToHashSet();
+        services.GetRequiredService<Core.Findings.FindingService>().ClearWithoutCheck(checks);
+        services.GetRequiredService<BlindSpotHistory>().Keep(checks);
     }
 
     public async ValueTask DisposeAsync()

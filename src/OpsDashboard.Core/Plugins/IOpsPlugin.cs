@@ -21,10 +21,20 @@ public interface IOpsPlugin
 
     string Description { get; }
 
+    /// <summary>Where the Plugins page lists it, and the menu group of its pages unless they name their own.</summary>
+    string Group => PluginGroups.Other;
+
     IReadOnlyList<NavItem> NavItems { get; }
+
+    /// <summary>What can be switched off by itself, without switching off the whole plugin.</summary>
+    IReadOnlyList<PluginPart> Parts => [];
 
     void ConfigureServices(IServiceCollection services);
 }
 
 /// <param name="Icon">A Fluent UI icon name, e.g. "Server" (regular, 20px).</param>
-public sealed record NavItem(string Title, string Href, string Icon, int Order = 100);
+public sealed record NavItem(string Title, string Href, string Icon, int Order = 100)
+{
+    /// <summary>The menu group it starts in; null means its plugin's <see cref="IOpsPlugin.Group"/>.</summary>
+    public string? Group { get; init; }
+}

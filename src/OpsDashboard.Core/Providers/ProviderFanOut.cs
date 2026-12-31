@@ -38,7 +38,7 @@ public static class ProviderFanOut
             if (covering.Count == 0)
             {
                 blindSpots.Add(new BlindSpot(capability, env.Name, providers.Count == 0
-                    ? $"No enabled plugin reads {capability}."
+                    ? $"No enabled plugin reads {capability}. A plugin, or part of one, may be switched off on the Plugins page."
                     : $"None of {env.Name}'s scopes belong to a provider that reads {capability}."));
                 continue;
             }
